@@ -13,7 +13,14 @@ import path from 'node:path';
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const OT = createRequire(import.meta.url)(path.join(root, 'web', 'engine.js'));
 const be = new OT.LocalBackend();
-const port = Number(process.argv[2] || process.env.OPENTICK_PORT || 8080);
+const args = process.argv.slice(2);
+const dataMode = args.find((arg) => arg.startsWith('--data='))?.slice(7);
+const port = Number(args.find((arg) => !arg.startsWith('--')) || process.env.OPENTICK_PORT || 8080);
+if ((dataMode !== undefined && !['simulated', 'binance-spot', 'binance-futures'].includes(dataMode))
+    || !Number.isInteger(port) || port < 1 || port > 65535) {
+  be.close();
+  throw new Error('Usage: node tools/dev-server.mjs [port] [--data=simulated|binance-spot|binance-futures]');
+}
 const scripts = JSON.parse(readFileSync(path.join(root, 'web', 'browser-scripts.json'), 'utf8'));
 const page = () => readFileSync(path.join(root, 'web', 'terminal.src.html'), 'utf8')
   .replace('<script>/*ENGINE*/</script>', () =>
@@ -45,7 +52,7 @@ const sameOriginPost = (req) => {
 };
 const fail = (res, status, error) => { res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }); res.end(JSON.stringify({ ok: false, error })); };
 const routes = {
-  'GET /api/health': () => ({ ok: true, name: 'opentick', server: 'dev' }),
+  'GET /api/health': () => ({ ok: true, name: 'opentick', server: 'dev', dataMode }),
   'GET /api/instruments': () => be.instruments(),
   'GET /api/candles': (q) => be.candles({ symbol: num(q, 'symbol') || 1, tf: q.get('tf') || '1m', limit: num(q, 'limit'), sma: num(q, 'sma'), ema: num(q, 'ema'),
     bb: num(q, 'bb'), bbk: num(q, 'bbk'), rsi: num(q, 'rsi'), atr: num(q, 'atr'), stochk: num(q, 'stochk'), stochd: num(q, 'stochd') }),

@@ -174,6 +174,11 @@ footer{background:var(--panel);border-top:1px solid var(--border);display:flex;f
 <body>
 <header>
   <div class="brand"><i>◢</i>OpenTick</div>
+  <select id="marketMode" aria-label="Market data source" hidden>
+    <option value="binance-spot">Binance Spot</option>
+    <option value="binance-futures">Binance USD-M Futures</option>
+    <option value="simulated">Simulation</option>
+  </select>
   <div class="sym">
     <button class="sym-btn" id="symBtn"><span id="symName">BTCUSD</span><span class="mono" id="symLast">—</span><span class="pill" id="symChg">0.00%</span>▾</button>
     <div class="menu" id="symMenu"></div>
@@ -313,9 +318,6 @@ const FLOW_DEFAULT = { mode: 'candle', ticks: 0, quote: false, compact: true, la
   body: false, poc: true, delta: false, cvd: false, reset: 'history', anchor: '',
   profile: 'off', valueArea: 70, rangeStart: '', rangeEnd: '', imbalance: false, ratio: 3, minimum: 0, stack: 3, zero: false,
   buy: '#16c784', sell: '#ea3943', positive: '#16c784', negative: '#ea3943', neutral: '#5878ac' };
-S.flow = { ...FLOW_DEFAULT, ...store.get('flow', {}) };
-if (!['candle', 'bidask', 'delta', 'volume'].includes(S.flow.mode)) S.flow.mode = 'candle';
-if (!Number.isSafeInteger(S.flow.ticks) || S.flow.ticks < 0 || S.flow.ticks > 100000000) S.flow.ticks = 0;
 for (const k of Object.keys(IND_DEFAULT)) S.ind[k] = Object.assign({}, IND_DEFAULT[k], S.ind[k] || {});
 
 // ---------- formatting ----------
@@ -344,11 +346,27 @@ function toast(title, body, cls = '') {
 // ---------- backend ----------
 S.be = await OT.connect();
 const live = S.be.source === 'binance';
+const marketLabel = S.be.marketType === 'usdm' ? 'BINANCE USD-M' : 'BINANCE SPOT';
+const mode = live ? (S.be.marketType === 'usdm' ? 'binance-futures' : 'binance-spot') : 'simulated';
+const flowKey = `flow.${S.be.marketType || 'spot'}`;
+S.flow = { ...FLOW_DEFAULT, ...store.get(flowKey, S.be.marketType === 'spot' ? store.get('flow', {}) : {}) };
+if (!['candle', 'bidask', 'delta', 'volume'].includes(S.flow.mode)) S.flow.mode = 'candle';
+if (!Number.isSafeInteger(S.flow.ticks) || S.flow.ticks < 0 || S.flow.ticks > 100000000) S.flow.ticks = 0;
+if (S.flow.mode !== 'candle') S.view.barW = 86;
+$('marketMode').hidden = S.be.kind === 'server' && S.be.server !== 'dev';
+$('marketMode').value = mode;
+$('marketMode').onchange = () => {
+  const url = new URL(location.href);
+  url.searchParams.set('data', $('marketMode').value);
+  location.assign(url);
+};
 const flowSupported = typeof S.be.getFootprint === 'function';
 $('flowControls').hidden = !flowSupported;
 $('tapeTab').hidden = !flowSupported;
-$('mode').textContent = S.be.kind === 'server' ? (S.be.server === 'dev' ? 'LIVE · DEV SERVER' : 'LIVE · NATIVE SERVER') : live ? 'LIVE · BINANCE DATA' : 'DEMO · SIMULATED DATA';
-$('mode').classList.toggle('live', S.be.kind === 'server' || live);
+$('mode').textContent = live ? `LIVE · ${marketLabel}` : S.be.kind === 'server'
+  ? (S.be.server === 'dev' ? 'DEV · SIMULATED DATA' : 'NATIVE · SIMULATED DATA')
+  : S.be.requestedMode.startsWith('binance-') ? 'BINANCE UNAVAILABLE · SIMULATION' : 'DEMO · SIMULATED DATA';
+$('mode').classList.toggle('live', live);
 $('mode').title = S.be.kind === 'server' ? 'Connected to the OpenTick binary'
   : live ? "Real prices, candles and order book from Binance's free public market data. Trading is paper only."
   : 'Binance could not be reached, so this tab is showing simulated prices. Trading is paper only.';
@@ -436,7 +454,7 @@ $('flowMenu').onchange = (event) => {
   if (!key || !input.validity.valid) return;
   S.flow[key] = input.type === 'checkbox' ? input.checked : input.type === 'number' ? input.valueAsNumber : input.value;
   if (key === 'mode' && S.flow.mode !== 'candle') S.view.barW = Math.max(S.view.barW, 86);
-  store.set('flow', S.flow);
+  store.set(flowKey, S.flow);
   draw();
 };
 function renderQuotes() {
@@ -470,8 +488,10 @@ $('rail').onclick = (e) => { const b = e.target.closest('button'); if (!b) retur
   else if (b.id === 'magBtn') { S.magnet = !S.magnet; store.set('magnet', S.magnet); b.classList.toggle('on', S.magnet); }
   else if (b.id === 'clearBtn') { for (const d of drawings()) if (d.alertId) S.be.deleteAlert(d.alertId).catch(() => {}); S.drawings[S.symbol] = []; saveDrawings(); S.selected = null; renderFloat(); loadAlerts(); draw(); } };
 setTool('cursor'); $('magBtn').classList.toggle('on', S.magnet);
+const drawingKey = S.be.marketType === 'usdm' ? 'drawings.usdm' : 'drawings';
+if (drawingKey !== 'drawings') S.drawings = store.get(drawingKey, {});
 const drawings = () => (S.drawings[S.symbol] = S.drawings[S.symbol] || []);
-const saveDrawings = () => store.set('drawings', S.drawings);
+const saveDrawings = () => store.set(drawingKey, S.drawings);
 
 // ---------- data loading ----------
 let candleSeq = 0;
@@ -1191,7 +1211,7 @@ document.querySelector('footer').addEventListener('click', async (e) => {
 S.be.subscribe((p) => {
   if (p.feed && live) {
     // The Binance stream went quiet: prices are frozen until it reconnects.
-    $('mode').textContent = p.feed === 'stale' ? 'LIVE · RECONNECTING…' : 'LIVE · BINANCE DATA';
+    $('mode').textContent = p.feed === 'stale' ? `${marketLabel} · RECONNECTING…` : `LIVE · ${marketLabel}`;
     $('mode').classList.toggle('live', p.feed !== 'stale');
   }
   for (const q of p.quotes) S.quotes[q.id] = q;

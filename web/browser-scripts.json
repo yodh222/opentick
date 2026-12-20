@@ -1,5 +1,6 @@
 [
   "market-data/trades.js",
+  "market-data/binance.js",
   "market-data/trade-store.js",
   "market-data/history.js",
   "market-data/orderbook.js",
