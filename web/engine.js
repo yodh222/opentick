@@ -13,7 +13,7 @@
   const { marketId, normalizeTrade, normalizeSpotExecution } = isNode ? require('./market-data/trades.js') : root.OTTrades;
   const { TradeStore } = isNode ? require('./market-data/trade-store.js') : root.OTTradeStore;
   const { Footprint, candleStart, klineDelta } = isNode ? require('./orderflow/footprint.js') : root.OTFootprint;
-  const { pageTrades } = isNode ? require('./market-data/history.js') : root.OTHistory;
+  const { pageTrades, CandleTradeHistory } = isNode ? require('./market-data/history.js') : root.OTHistory;
   const { TradeCache } = isNode ? require('./storage/trade-cache.js') : root.OTTradeCache;
   const { OrderBook } = isNode ? require('./market-data/orderbook.js') : root.OTBook;
   const { SPOT, USDM, topics } = isNode ? require('./market-data/binance.js') : root.OTBinance;
@@ -777,6 +777,8 @@
       this.fetchImpl = opts.fetch || ((...a) => fetch(...a));
       this.WS = opts.WebSocket || (typeof WebSocket !== 'undefined' ? WebSocket : null);
       this.cache = new Map(); this.inflight = new Map();
+      this.candleHistory = new Map();
+      this.historyRevision = 0;
       this.tradeCache = new TradeCache(opts.indexedDB || root.indexedDB);
       this.requests = new Set();
       this.book = {}; this.change = {}; this.lastTrade = {};
@@ -912,9 +914,63 @@
       if (this.activeFootprint?.key !== key || this.activeFootprint.floor !== store.floor) {
         const chart = new Footprint(store.marketId, tf, m.tickText, ticks);
         for (const trade of store.read().trades) chart.add(trade);
+        for (const range of this.candleHistory.values()) {
+          if (range.market === store.marketId) for (const trade of range.trades.values()) chart.add(trade);
+        }
         this.activeFootprint = { key, floor: store.floor, chart };
       }
-      return { chart: this.activeFootprint.chart, coverage: this.coverageFor(m) };
+      return { chart: this.activeFootprint.chart, coverage: this.coverageFor(m), historyRevision: this.historyRevision };
+    }
+    async loadVisibleFootprints(symbol, tf, starts) {
+      const m = this.market(symbol), market = m.trades.marketId, step = TF_SECS[tf] * 1000, now = Date.now();
+      if (!step || !starts.every((start) => Number.isSafeInteger(start) && start > 0 && candleStart(start, tf) === start)) {
+        throw new RangeError('Invalid footprint history range');
+      }
+      const recent = this.coverageFor(m);
+      const windows = [];
+      let partial = false;
+      for (const start of new Set(starts.slice(0, 4))) {
+        const end = start + step;
+        if (end > now) continue;
+        if (start > recent.start && end <= recent.end
+            && !recent.gaps.some((gap) => gap.start < end && gap.end >= start)) continue;
+        if (this.marketType === 'usdm' && start < now - 48 * 3600000) { partial = true; continue; }
+        const key = `${market}|${start}|${end}`;
+        windows.push(key);
+        if (!this.candleHistory.has(key)) this.candleHistory.set(key, new CandleTradeHistory(market, start, end));
+      }
+      const key = windows.filter((id) => this.candleHistory.get(id).status === 'pending')
+        .sort((a, b) => this.candleHistory.get(a).pages - this.candleHistory.get(b).pages)[0];
+      if (key) {
+        if (this.closed || now < this.historyRetryAt) throw new Error('Binance history is temporarily paused');
+        const range = this.candleHistory.get(key);
+        this.candleHistory.delete(key);
+        this.candleHistory.set(key, range);
+        try {
+          const added = await range.load((query) => {
+            const params = new URLSearchParams({ symbol: m.pair, ...query });
+            return this.getJson(`${this.provider.version}/aggTrades?${params}`);
+          }, (row) => normalizeTrade(row, this.marketType, m.pair));
+          if (this.activeFootprint?.chart.marketId === market) {
+            for (const trade of added) this.activeFootprint.chart.add(trade);
+          }
+          this.historyRevision++;
+        } finally {
+          let records = 0;
+          for (const window of this.candleHistory.values()) records += window.trades.size;
+          for (const [id, window] of this.candleHistory) {
+            if (this.candleHistory.size <= 8 && records <= 48000) break;
+            if (windows.includes(id)) continue;
+            records -= window.trades.size;
+            this.candleHistory.delete(id);
+            if (window.market === this.activeFootprint?.chart.marketId) this.activeFootprint = null;
+            this.historyRevision++;
+          }
+        }
+      }
+      const ranges = windows.map((id) => this.candleHistory.get(id));
+      return { pending: ranges.some((range) => range.status === 'pending'),
+        partial: partial || ranges.some((range) => range.status === 'partial') };
     }
     coverageFor(m) {
       const now = Date.now();

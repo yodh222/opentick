@@ -18,6 +18,7 @@ test('groups exact integer price buckets and preserves volume identities', () =>
   const add = (a, T, p, q, m, type = 'spot') =>
     chart.add(trades.normalizeTrade({ a, T, p, q, m }, type, 'BTCUSDT', time + 60000));
   add(2, time + 1, '95.19', '3', false);
+  add(2, time + 1, '95.19', '3', false);
   add(1, time, '95.10', '2', true);
   add(3, time + 2, '95.20', '5', true);
   add(4, time + 60000, '95.20', '1', false);

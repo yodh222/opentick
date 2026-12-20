@@ -53,6 +53,7 @@
           continue;
         }
         if (!byTime && row.a < this.nextId) continue;
+        if (lastId >= 0 && row.a > lastId + 1) this.incomplete = true;
         if (row.T >= this.end) { crossedEnd = true; break; }
         lastId = Math.max(lastId, row.a);
         if (row.T < this.start || this.trades.has(row.a)) continue;

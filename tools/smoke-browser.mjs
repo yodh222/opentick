@@ -63,6 +63,8 @@ try {
       close() { clearInterval(this.timer); }
     };
   });
+  const historicalStarts = [], continuations = new Map();
+  const pagedStarts = new Set();
   await page.route(/^https:\/\/(?:data-api\.binance\.vision|fapi\.binance\.com)\//, async (route) => {
     const request = new URL(route.request().url());
     const path = request.pathname, now = Date.now();
@@ -75,7 +77,22 @@ try {
         return [t, '100.00', '101.00', '99.00', '100.10', '12', t + step - 1, '1200', 40, '8', '800'];
       });
     } else if (path.endsWith('/aggTrades')) {
-      json = Array.from({ length: 20 }, (_, i) => ({ a: i + 1, T: now - (20 - i) * 100, p: '100.01', q: '0.2', m: i % 2 === 0 }));
+      const params = request.searchParams;
+      const trade = (a, T) => ({ a, T, p: '100.01', q: '0.2', m: false });
+      if (params.has('startTime')) {
+        const start = Number(params.get('startTime')), stop = Number(params.get('endTime')) + 1;
+        const base = Math.floor(start / 60000) * 2000;
+        historicalStarts.push(start);
+        continuations.set(base + 1000, { start, stop });
+        json = Array.from({ length: 1000 }, (_, i) => trade(base + i, start));
+      } else if (continuations.has(Number(params.get('fromId')))) {
+        const from = Number(params.get('fromId'));
+        const { start, stop } = continuations.get(from);
+        pagedStarts.add(start);
+        json = [trade(from, stop - 1), trade(from + 1, stop)];
+      } else {
+        json = Array.from({ length: 20 }, (_, i) => trade(i + 1, now - (20 - i) * 100));
+      }
     } else if (path.endsWith('/depth')) {
       json = { lastUpdateId: 10, bids: [['100', '5']], asks: [['101', '6']] };
     } else if (path.endsWith('/openInterest')) {
@@ -90,6 +107,14 @@ try {
   await page.waitForFunction(() => document.querySelector('#mode').textContent === 'LIVE · BINANCE SPOT');
   await page.locator('#makerX').click();
   await page.locator('[data-tf="1m"]').click();
+  await page.evaluate(() => {
+    window.renderedFootprintVolumes = {};
+    const original = OTFlowRender.footprint;
+    OTFlowRender.footprint = (ctx, bar, ...args) => {
+      window.renderedFootprintVolumes[bar.timestamp] = bar.totalVolume;
+      original(ctx, bar, ...args);
+    };
+  });
   await page.locator('#flowBtn').click();
   const chartMode = page.locator('[data-flow="mode"]');
   for (const mode of ['bidask', 'delta', 'volume']) await chartMode.selectOption(mode);
@@ -98,6 +123,17 @@ try {
   await page.locator('[data-flow="cvd"]').check();
   await page.locator('[data-flow="heat"]').check();
   await page.locator('#flowBtn').click();
+  await page.waitForFunction(() => Object.values(window.renderedFootprintVolumes).some((volume) => Math.abs(volume - 200.2) < 1e-6));
+  const recentBar = await page.evaluate(() => Math.max(...Object.entries(window.renderedFootprintVolumes)
+    .filter(([, volume]) => Math.abs(volume - 200.2) < 1e-6).map(([time]) => +time)));
+  assert.ok(pagedStarts.has(recentBar), 'initial footprint loaded multiple pages');
+  const beforePan = historicalStarts.length;
+  const viewport = await page.locator('#chart').boundingBox();
+  await page.mouse.move(viewport.x + 100, viewport.y + 130);
+  await page.mouse.wheel(-850, 0);
+  await page.waitForFunction((time) => Object.entries(window.renderedFootprintVolumes).some(([ts, volume]) =>
+    +ts < time - 5 * 60000 && Math.abs(volume - 200.2) < 1e-6), recentBar);
+  assert.ok(historicalStarts.slice(beforePan).some((time) => time < recentBar - 5 * 60000), 'pan requests older visible candles');
   await page.waitForFunction(() => window.priceTicks?.length > 1);
   const axes = await page.locator('#chart').boundingBox();
   const x = axes.x + axes.width - 25, y = axes.y + 110;
@@ -162,5 +198,5 @@ try {
   assert.equal(await page.locator('#flowControls').isVisible(), false);
   assert.equal(await page.locator('#tapeTab').isVisible(), false);
   assert.deepEqual(errors, []);
-  console.log('Browser smoke passed: chart modes, depth, tape, symbol/timeframe, replay, source isolation and persisted settings');
+  console.log('Browser smoke passed: chart modes, paginated footprint history on pan, depth, tape, replay and persisted settings');
 } finally { await browser.close(); }

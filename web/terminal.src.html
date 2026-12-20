@@ -390,7 +390,7 @@ const FLOW_DEFAULT = { mode: 'candle', ticks: 0, quote: false, compact: true, la
   body: false, poc: true, delta: false, cvd: false, reset: 'history', anchor: '',
   profile: 'off', valueArea: 70, rangeStart: '', rangeEnd: '', imbalance: false, stacks: false, ratio: 3, minimum: 0, stack: 3, zero: false,
   labelWidth: 65, labelHeight: 13,
-  utc: false, historyPages: 1, autoHistory: false,
+  utc: false, historyPages: 1, viewportHistory: true,
   heat: false, heatSeconds: 5, heatRetention: 300, heatTicks: 10, heatMin: 0, heatOpacity: 45, heatPalette: 'cool',
   buy: '#16c784', sell: '#ea3943', positive: '#16c784', negative: '#ea3943', neutral: '#5878ac' };
 for (const k of Object.keys(IND_DEFAULT)) S.ind[k] = Object.assign({}, IND_DEFAULT[k], S.ind[k] || {});
@@ -525,7 +525,7 @@ function flowSettings() {
     ${check('imbalance', 'Diagonal imbalances')}${check('stacks', 'Stacked imbalances')}${numeric('ratio', 'Imbalance ratio', 1, 100, 0.1)}
     ${numeric('minimum', 'Minimum executed volume', 0, 1000000000, 'any')}${numeric('stack', 'Stack length', 2, 20)}
     ${check('zero', 'Allow zero comparison')}
-    ${check('utc', 'UTC chart timestamps')}${check('autoHistory', 'Load earlier executions while panning')}
+    ${check('utc', 'UTC chart timestamps')}${check('viewportHistory', 'Load footprint history automatically')}
     ${numeric('historyPages', 'History pages per load', 1, 3)}
     ${check('heat', 'Resting liquidity heatmap')}
     <label>Heatmap interval ${select('heatSeconds', [1, 2, 5, 10, 30, 60].map((n) => [n, `${n} s`]))}</label>
@@ -624,18 +624,45 @@ async function loadDom() {
     if (S.be === backend && symbol === S.symbol) { S.dom = book; renderDom(); }
   } catch (_) { /* next refresh retries */ }
 }
-let historyLoading = false, autoHistoryAt = 0;
-function maybeLoadHistory() {
-  if (!flowOn() || !S.flow.autoHistory || historyLoading || Date.now() < autoHistoryAt) return;
-  if (S.flow.mode === 'candle' && S.flow.profile === 'off') return;
-  const [lo] = visibleRange(), time = bars()[lo]?.t * 1000;
-  const coverage = S.be.getDataCoverage(S.symbol);
-  if (!Number.isFinite(time) || coverage.start === undefined || time > coverage.start) return;
+let historyView = null, historyTimer = 0, historyLoading = false, nextHistoryAt = 0;
+function watchVisibleFootprints(b, lo, hi, enabled) {
+  const step = tfSec() * 1000, now = Date.now();
+  const starts = [];
+  if (enabled) for (let i = hi; i >= lo && starts.length < 4; i--) {
+    const x = xOf(i), start = b[i].t * 1000;
+    if (x >= 0 && x <= plotW() && start + step <= now) starts.push(start);
+  }
+  const key = starts.length ? `${S.symbol}|${S.tf}|${starts.join(',')}` : null;
+  if (key !== (historyView?.key ?? null)) {
+    clearTimeout(historyTimer);
+    historyTimer = 0;
+    historyView = key ? { key, symbol: S.symbol, tf: S.tf, starts, attempts: 0 } : null;
+  }
+  if (historyView && !historyView.done && !historyTimer && !historyLoading) {
+    historyTimer = setTimeout(loadVisibleFootprintPage, Math.max(180, nextHistoryAt - now));
+  }
+}
+async function loadVisibleFootprintPage() {
+  historyTimer = 0;
+  const view = historyView;
+  if (!view || view.symbol !== S.symbol || view.tf !== S.tf || !flowOn() || !S.flow.viewportHistory) return;
   historyLoading = true;
-  autoHistoryAt = Date.now() + 2500;
+  nextHistoryAt = Date.now() + 1000;
   draw();
-  void S.be.loadOlderTrades(S.symbol, 1).catch(() => { autoHistoryAt = Date.now() + 30000; })
-    .finally(() => { historyLoading = false; draw(); });
+  try {
+    const result = await S.be.loadVisibleFootprints(view.symbol, view.tf, view.starts);
+    view.attempts = 0;
+    view.done = !result.pending;
+    view.partial = result.partial;
+    view.paused = false;
+  } catch (_) {
+    view.paused = true;
+    view.done = ++view.attempts >= 3;
+    nextHistoryAt = Math.max(Date.now() + 5000 * view.attempts, S.be.historyRetryAt || 0);
+  } finally {
+    historyLoading = false;
+    draw();
+  }
 }
 let heatState = null;
 function updateHeatmap() {
@@ -748,6 +775,8 @@ function paint() {
   const showFootprint = flowOn() && S.flow.mode !== 'candle';
   const showProfile = flowOn() && S.flow.profile !== 'off';
   const showFlow = showFootprint || showProfile || (flowOn() && (S.flow.delta || S.flow.cvd));
+  watchVisibleFootprints(b, lo, hi, S.flow.viewportHistory && S.data.tf === S.tf
+    && (showFootprint || (flowOn() && S.flow.profile === 'visible')));
   const tick = inst().tick || 0.01;
   const ticks = S.flow.ticks || Math.max(1, Math.min(100000000, Math.ceil(niceStep((yScale.hi - yScale.lo) / 34) / tick)));
   const flow = showFlow && S.data.tf === S.tf ? S.be.getFootprint(S.symbol, S.tf, ticks) : null;
@@ -811,7 +840,8 @@ function paint() {
     } else if (S.flow.profile === 'fixed') {
       start = Date.parse(S.flow.rangeStart); end = Date.parse(S.flow.rangeEnd) + 86400000;
     }
-    const key = [flow.chart.marketId, S.tf, ticks, S.flow.profile, start, end, S.flow.quote, S.flow.valueArea, flow.coverage.revision].join('|');
+    const key = [flow.chart.marketId, S.tf, ticks, S.flow.profile, start, end, S.flow.quote, S.flow.valueArea,
+      flow.coverage.revision, flow.historyRevision].join('|');
     if (profileCache?.key !== key) {
       const profileChart = S.flow.profile === 'visible' ? flow.chart
         : new OTFootprint.Footprint(flow.chart.marketId, '1d', inst().tick.toFixed(12), ticks);
@@ -880,7 +910,10 @@ function paint() {
   paintLegend(b, d, mono);
   if (showFootprint || showProfile) {
     const info = flow?.coverage;
-    const message = historyLoading ? 'Loading earlier executions…' : !info?.start ? 'Waiting for executed trades' : info.gaps.length
+    const message = historyView?.paused ? 'Binance footprint history paused'
+      : historyView && !historyView.done ? 'Loading visible footprint history…'
+      : historyView?.partial ? 'Partial footprint history for the visible range'
+      : !info?.start ? 'Waiting for executed trades' : info.gaps.length
       ? `Execution gaps: ${info.gaps.length}` : `Executions since ${new Date(info.start).toISOString().slice(0, 19)}Z · open candle partial`;
     ctx.fillStyle = '#c4a675'; ctx.font = '11px ' + mono;
     ctx.fillText(message + (candleFallback ? ' · Candles where footprint is unavailable' : ''), 10, main.h - 10, plotW() - 20);
@@ -1111,7 +1144,6 @@ cv.addEventListener('pointermove', (e) => {
   if (drag) {
     if (drag.kind === 'pan') {
       S.view.offset = Math.max(-40, Math.min(bars().length - 10, drag.off0 + (e.clientX - drag.x0) / S.view.barW));
-      if (S.view.offset > drag.off0) maybeLoadHistory();
     }
     if (drag.kind === 'draw' && S.draft) { S.draft.b = { t: P.t, p: P.p }; if (S.draft.type === 'long' || S.draft.type === 'short') { const risk = S.draft.a.p - P.p; S.draft.sl = { t: P.t, p: P.p }; S.draft.tp = { t: P.t, p: S.draft.a.p + 2 * risk }; } }
     if (drag.kind === 'measure' && S.measure) S.measure.b = { t: P.t, p: P.p };
@@ -1156,7 +1188,6 @@ cv.addEventListener('wheel', (e) => { e.preventDefault();
   if (e.ctrlKey || Math.abs(e.deltaY) >= Math.abs(e.deltaX)) S.view.barW = Math.max(2, Math.min(180, S.view.barW * (e.deltaY > 0 ? 0.9 : 1.1)));
   else {
     S.view.offset = Math.max(-40, Math.min(bars().length - 10, S.view.offset - e.deltaX / S.view.barW));
-    if (e.deltaX < 0) maybeLoadHistory();
   }
   draw(); }, { passive: false });
 cv.addEventListener('dblclick', (e) => {
