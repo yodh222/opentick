@@ -871,8 +871,14 @@
       const p = this.getJson(`${this.provider.version}/klines?symbol=${m.pair}&interval=${tf}&limit=${KLINE_LIMIT}`, timeoutMs)
         .then((rows) => {
           const at = Date.now();
-          const bars = rows.map((k) => ({ t: Math.floor(k[0] / 1000), o: +k[1], h: +k[2], l: +k[3], c: +k[4], v: +k[5],
+          if (!Array.isArray(rows) || rows.length > KLINE_LIMIT) throw new Error('Invalid Binance candle response');
+          const bars = rows.filter((k) => Array.isArray(k) && k.length >= 6 && Number.isSafeInteger(k[0])
+            && k[0] > 0 && k[0] === candleStart(k[0], tf) && k.slice(1, 6).every((value) =>
+              typeof value === 'string' && value.trim() !== '' && Number.isFinite(+value) && +value >= 0)
+            && +k[3] > 0 && +k[2] >= Math.max(+k[1], +k[3], +k[4]) && +k[3] <= Math.min(+k[1], +k[4]))
+            .map((k) => ({ t: Math.floor(k[0] / 1000), o: +k[1], h: +k[2], l: +k[3], c: +k[4], v: +k[5],
             delta: k[6] < requestedAt ? klineDelta(k) : null, quoteDelta: k[6] < requestedAt ? klineDelta(k, true) : null }));
+          if (!bars.length) throw new Error('Binance returned no valid candles');
           const entry = { bars, at, restTail: bars.at(-1)?.t, lastId: -1 };
           this.cache.set(key, entry);
           // Keep stream-only candles newer than the REST tail. The open REST candle's
@@ -916,6 +922,10 @@
         m.coverage = { ...m.trades.read(), at: now, floor: m.trades.floor };
       }
       return m.coverage;
+    }
+    getDataCoverage(symbol) {
+      const { start, end, gaps } = this.coverageFor(this.market(symbol));
+      return { start, end, gaps, feed: this.feedStatus(), source: this.marketType };
     }
     getTrades(symbol, { minQuantity = 0, minQuote = 0, largeOnly = false, large = 0, unit = 'quote', raw = false } = {}) {
       const m = this.market(symbol);

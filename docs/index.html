@@ -720,7 +720,9 @@ footer{background:var(--panel);border-top:1px solid var(--border);display:flex;f
 
   // Closed klines provide candle delta, while footprints always use executions.
   function klineDelta(row, quote = false) {
-    const total = Number(row[quote ? 7 : 5]), buy = Number(row[quote ? 10 : 9]);
+    const rawTotal = row[quote ? 7 : 5], rawBuy = row[quote ? 10 : 9];
+    if (typeof rawTotal !== 'string' || !rawTotal || typeof rawBuy !== 'string' || !rawBuy) return null;
+    const total = Number(rawTotal), buy = Number(rawBuy);
     return Number.isFinite(total) && buy >= 0 && buy <= total ? metrics(buy, total - buy) : null;
   }
 
@@ -846,7 +848,8 @@ footer{background:var(--panel);border-top:1px solid var(--border);display:flex;f
   function footprint(ctx, bar, x, width, yOf, step, settings, marks) {
     if (!bar) return;
     const height = Math.abs(yOf(step) - yOf(0));
-    const half = width * 0.46, showText = settings.labels && width >= 65 && height >= 13;
+    const half = width * 0.46;
+    const showText = settings.labels && width >= settings.labelWidth && height >= settings.labelHeight;
     const max = Math.max(...bar.levels.map((level) => (settings.quote ? level.quote : level).totalVolume), 1e-15);
     const compact = settings.compact;
     const number = (v) => compact && Math.abs(v) >= 1000 ? `${+(v / 1000).toPrecision(3)}k`
@@ -883,14 +886,15 @@ footer{background:var(--panel);border-top:1px solid var(--border);display:flex;f
         ctx.strokeRect(x - half, y, half * 2, h);
       }
       const mark = marks?.get(level.key);
-      if (mark?.buy || mark?.sell) {
-        if (mark.sell) {
+      if (mark) {
+        if ((settings.imbalance && mark.sell) || (settings.stacks && mark.sellStack)) {
           ctx.fillStyle = settings.sell;
-          ctx.fillRect(x - half, y, mark.sellStack ? 4 : 2, h);
+          ctx.fillRect(x - half, y, settings.stacks && mark.sellStack ? 4 : 2, h);
         }
-        if (mark.buy) {
+        if ((settings.imbalance && mark.buy) || (settings.stacks && mark.buyStack)) {
           ctx.fillStyle = settings.buy;
-          ctx.fillRect(x + half - (mark.buyStack ? 4 : 2), y, mark.buyStack ? 4 : 2, h);
+          const markWidth = settings.stacks && mark.buyStack ? 4 : 2;
+          ctx.fillRect(x + half - markWidth, y, markWidth, h);
         }
       }
     }
@@ -1869,8 +1873,14 @@ footer{background:var(--panel);border-top:1px solid var(--border);display:flex;f
       const p = this.getJson(`${this.provider.version}/klines?symbol=${m.pair}&interval=${tf}&limit=${KLINE_LIMIT}`, timeoutMs)
         .then((rows) => {
           const at = Date.now();
-          const bars = rows.map((k) => ({ t: Math.floor(k[0] / 1000), o: +k[1], h: +k[2], l: +k[3], c: +k[4], v: +k[5],
+          if (!Array.isArray(rows) || rows.length > KLINE_LIMIT) throw new Error('Invalid Binance candle response');
+          const bars = rows.filter((k) => Array.isArray(k) && k.length >= 6 && Number.isSafeInteger(k[0])
+            && k[0] > 0 && k[0] === candleStart(k[0], tf) && k.slice(1, 6).every((value) =>
+              typeof value === 'string' && value.trim() !== '' && Number.isFinite(+value) && +value >= 0)
+            && +k[3] > 0 && +k[2] >= Math.max(+k[1], +k[3], +k[4]) && +k[3] <= Math.min(+k[1], +k[4]))
+            .map((k) => ({ t: Math.floor(k[0] / 1000), o: +k[1], h: +k[2], l: +k[3], c: +k[4], v: +k[5],
             delta: k[6] < requestedAt ? klineDelta(k) : null, quoteDelta: k[6] < requestedAt ? klineDelta(k, true) : null }));
+          if (!bars.length) throw new Error('Binance returned no valid candles');
           const entry = { bars, at, restTail: bars.at(-1)?.t, lastId: -1 };
           this.cache.set(key, entry);
           // Keep stream-only candles newer than the REST tail. The open REST candle's
@@ -1914,6 +1924,10 @@ footer{background:var(--panel);border-top:1px solid var(--border);display:flex;f
         m.coverage = { ...m.trades.read(), at: now, floor: m.trades.floor };
       }
       return m.coverage;
+    }
+    getDataCoverage(symbol) {
+      const { start, end, gaps } = this.coverageFor(this.market(symbol));
+      return { start, end, gaps, feed: this.feedStatus(), source: this.marketType };
     }
     getTrades(symbol, { minQuantity = 0, minQuote = 0, largeOnly = false, large = 0, unit = 'quote', raw = false } = {}) {
       const m = this.market(symbol);
@@ -2274,7 +2288,8 @@ const S = {
 };
 const FLOW_DEFAULT = { mode: 'candle', ticks: 0, quote: false, compact: true, labels: true,
   body: false, poc: true, delta: false, cvd: false, reset: 'history', anchor: '',
-  profile: 'off', valueArea: 70, rangeStart: '', rangeEnd: '', imbalance: false, ratio: 3, minimum: 0, stack: 3, zero: false,
+  profile: 'off', valueArea: 70, rangeStart: '', rangeEnd: '', imbalance: false, stacks: false, ratio: 3, minimum: 0, stack: 3, zero: false,
+  labelWidth: 65, labelHeight: 13,
   utc: false, historyPages: 1, autoHistory: false,
   heat: false, heatSeconds: 5, heatRetention: 300, heatTicks: 10, heatMin: 0, heatOpacity: 45, heatPalette: 'cool',
   buy: '#16c784', sell: '#ea3943', positive: '#16c784', negative: '#ea3943', neutral: '#5878ac' };
@@ -2393,6 +2408,7 @@ function flowSettings() {
   $('flowMenu').innerHTML = `<label>Chart ${select('mode', modes)}</label>
     <label>Ticks/row (0 automatic) <input type="number" min="0" max="100000000" value="${S.flow.ticks}" data-flow="ticks"></label>
     ${check('quote', 'Quote volume')}${check('compact', 'Compact numbers')}${check('labels', 'Cell values')}
+    ${numeric('labelWidth', 'Minimum label width (px)', 45, 180)}${numeric('labelHeight', 'Minimum row height (px)', 10, 50)}
     ${check('body', 'Candle bodies')}${check('poc', 'Point of control')}${check('delta', 'Volume delta histogram')}
     ${check('cvd', 'Cumulative volume delta')}
     <label>CVD reset ${select('reset', [['history', 'Available history'], ['day', 'Daily UTC'], ['anchor', 'Date (UTC)']])}</label>
@@ -2401,7 +2417,7 @@ function flowSettings() {
     ${numeric('valueArea', 'Value area %', 1, 100)}
     <label>From <input type="date" data-flow="rangeStart" value="${esc(S.flow.rangeStart)}"></label>
     <label>Through <input type="date" data-flow="rangeEnd" value="${esc(S.flow.rangeEnd)}"></label>
-    ${check('imbalance', 'Diagonal and stacked imbalances')}${numeric('ratio', 'Imbalance ratio', 1, 100, 0.1)}
+    ${check('imbalance', 'Diagonal imbalances')}${check('stacks', 'Stacked imbalances')}${numeric('ratio', 'Imbalance ratio', 1, 100, 0.1)}
     ${numeric('minimum', 'Minimum executed volume', 0, 1000000000, 'any')}${numeric('stack', 'Stack length', 2, 20)}
     ${check('zero', 'Allow zero comparison')}
     ${check('utc', 'UTC chart timestamps')}${check('autoHistory', 'Load earlier executions while panning')}
@@ -2508,7 +2524,7 @@ function maybeLoadHistory() {
   if (!flowOn() || !S.flow.autoHistory || historyLoading || Date.now() < autoHistoryAt) return;
   if (S.flow.mode === 'candle' && S.flow.profile === 'off') return;
   const [lo] = visibleRange(), time = bars()[lo]?.t * 1000;
-  const coverage = S.be.coverageFor(S.be.market(S.symbol));
+  const coverage = S.be.getDataCoverage(S.symbol);
   if (!Number.isFinite(time) || coverage.start === undefined || time > coverage.start) return;
   historyLoading = true;
   autoHistoryAt = Date.now() + 2500;
@@ -2653,7 +2669,7 @@ function paint() {
     const c = b[i], x = Math.round(xOf(i)), up = c.c >= c.o, col = up ? '#16c784' : '#ea3943';
     const footprint = showFootprint && flow?.chart.get(c.t * 1000);
     if (footprint) {
-      const marks = S.flow.imbalance ? OTProfile.imbalance(footprint.levels, S.flow) : null;
+      const marks = S.flow.imbalance || S.flow.stacks ? OTProfile.imbalance(footprint.levels, S.flow) : null;
       OTFlowRender.footprint(ctx, footprint, x, S.view.barW, yOf, flow.chart.bucket.width, { ...S.flow, plotHeight: main.h }, marks);
     }
     if (showFootprint && !S.flow.body) continue;

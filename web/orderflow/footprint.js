@@ -103,7 +103,9 @@
 
   // Closed klines provide candle delta, while footprints always use executions.
   function klineDelta(row, quote = false) {
-    const total = Number(row[quote ? 7 : 5]), buy = Number(row[quote ? 10 : 9]);
+    const rawTotal = row[quote ? 7 : 5], rawBuy = row[quote ? 10 : 9];
+    if (typeof rawTotal !== 'string' || !rawTotal || typeof rawBuy !== 'string' || !rawBuy) return null;
+    const total = Number(rawTotal), buy = Number(rawBuy);
     return Number.isFinite(total) && buy >= 0 && buy <= total ? metrics(buy, total - buy) : null;
   }
 

@@ -4,7 +4,8 @@
   function footprint(ctx, bar, x, width, yOf, step, settings, marks) {
     if (!bar) return;
     const height = Math.abs(yOf(step) - yOf(0));
-    const half = width * 0.46, showText = settings.labels && width >= 65 && height >= 13;
+    const half = width * 0.46;
+    const showText = settings.labels && width >= settings.labelWidth && height >= settings.labelHeight;
     const max = Math.max(...bar.levels.map((level) => (settings.quote ? level.quote : level).totalVolume), 1e-15);
     const compact = settings.compact;
     const number = (v) => compact && Math.abs(v) >= 1000 ? `${+(v / 1000).toPrecision(3)}k`
@@ -41,14 +42,15 @@
         ctx.strokeRect(x - half, y, half * 2, h);
       }
       const mark = marks?.get(level.key);
-      if (mark?.buy || mark?.sell) {
-        if (mark.sell) {
+      if (mark) {
+        if ((settings.imbalance && mark.sell) || (settings.stacks && mark.sellStack)) {
           ctx.fillStyle = settings.sell;
-          ctx.fillRect(x - half, y, mark.sellStack ? 4 : 2, h);
+          ctx.fillRect(x - half, y, settings.stacks && mark.sellStack ? 4 : 2, h);
         }
-        if (mark.buy) {
+        if ((settings.imbalance && mark.buy) || (settings.stacks && mark.buyStack)) {
           ctx.fillStyle = settings.buy;
-          ctx.fillRect(x + half - (mark.buyStack ? 4 : 2), y, mark.buyStack ? 4 : 2, h);
+          const markWidth = settings.stacks && mark.buyStack ? 4 : 2;
+          ctx.fillRect(x + half - markWidth, y, markWidth, h);
         }
       }
     }

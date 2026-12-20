@@ -326,7 +326,8 @@ const S = {
 };
 const FLOW_DEFAULT = { mode: 'candle', ticks: 0, quote: false, compact: true, labels: true,
   body: false, poc: true, delta: false, cvd: false, reset: 'history', anchor: '',
-  profile: 'off', valueArea: 70, rangeStart: '', rangeEnd: '', imbalance: false, ratio: 3, minimum: 0, stack: 3, zero: false,
+  profile: 'off', valueArea: 70, rangeStart: '', rangeEnd: '', imbalance: false, stacks: false, ratio: 3, minimum: 0, stack: 3, zero: false,
+  labelWidth: 65, labelHeight: 13,
   utc: false, historyPages: 1, autoHistory: false,
   heat: false, heatSeconds: 5, heatRetention: 300, heatTicks: 10, heatMin: 0, heatOpacity: 45, heatPalette: 'cool',
   buy: '#16c784', sell: '#ea3943', positive: '#16c784', negative: '#ea3943', neutral: '#5878ac' };
@@ -445,6 +446,7 @@ function flowSettings() {
   $('flowMenu').innerHTML = `<label>Chart ${select('mode', modes)}</label>
     <label>Ticks/row (0 automatic) <input type="number" min="0" max="100000000" value="${S.flow.ticks}" data-flow="ticks"></label>
     ${check('quote', 'Quote volume')}${check('compact', 'Compact numbers')}${check('labels', 'Cell values')}
+    ${numeric('labelWidth', 'Minimum label width (px)', 45, 180)}${numeric('labelHeight', 'Minimum row height (px)', 10, 50)}
     ${check('body', 'Candle bodies')}${check('poc', 'Point of control')}${check('delta', 'Volume delta histogram')}
     ${check('cvd', 'Cumulative volume delta')}
     <label>CVD reset ${select('reset', [['history', 'Available history'], ['day', 'Daily UTC'], ['anchor', 'Date (UTC)']])}</label>
@@ -453,7 +455,7 @@ function flowSettings() {
     ${numeric('valueArea', 'Value area %', 1, 100)}
     <label>From <input type="date" data-flow="rangeStart" value="${esc(S.flow.rangeStart)}"></label>
     <label>Through <input type="date" data-flow="rangeEnd" value="${esc(S.flow.rangeEnd)}"></label>
-    ${check('imbalance', 'Diagonal and stacked imbalances')}${numeric('ratio', 'Imbalance ratio', 1, 100, 0.1)}
+    ${check('imbalance', 'Diagonal imbalances')}${check('stacks', 'Stacked imbalances')}${numeric('ratio', 'Imbalance ratio', 1, 100, 0.1)}
     ${numeric('minimum', 'Minimum executed volume', 0, 1000000000, 'any')}${numeric('stack', 'Stack length', 2, 20)}
     ${check('zero', 'Allow zero comparison')}
     ${check('utc', 'UTC chart timestamps')}${check('autoHistory', 'Load earlier executions while panning')}
@@ -560,7 +562,7 @@ function maybeLoadHistory() {
   if (!flowOn() || !S.flow.autoHistory || historyLoading || Date.now() < autoHistoryAt) return;
   if (S.flow.mode === 'candle' && S.flow.profile === 'off') return;
   const [lo] = visibleRange(), time = bars()[lo]?.t * 1000;
-  const coverage = S.be.coverageFor(S.be.market(S.symbol));
+  const coverage = S.be.getDataCoverage(S.symbol);
   if (!Number.isFinite(time) || coverage.start === undefined || time > coverage.start) return;
   historyLoading = true;
   autoHistoryAt = Date.now() + 2500;
@@ -705,7 +707,7 @@ function paint() {
     const c = b[i], x = Math.round(xOf(i)), up = c.c >= c.o, col = up ? '#16c784' : '#ea3943';
     const footprint = showFootprint && flow?.chart.get(c.t * 1000);
     if (footprint) {
-      const marks = S.flow.imbalance ? OTProfile.imbalance(footprint.levels, S.flow) : null;
+      const marks = S.flow.imbalance || S.flow.stacks ? OTProfile.imbalance(footprint.levels, S.flow) : null;
       OTFlowRender.footprint(ctx, footprint, x, S.view.barW, yOf, flow.chart.bucket.width, { ...S.flow, plotHeight: main.h }, marks);
     }
     if (showFootprint && !S.flow.body) continue;
