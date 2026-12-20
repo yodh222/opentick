@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import trades from '../market-data/trades.js';
+import store from '../market-data/trade-store.js';
 const { normalizeTrade } = trades;
 
 const T = 1766300000000;
@@ -17,6 +18,23 @@ test('normalizes exchange trade time, aggressor, exact price text and notional',
   const sell = normalizeTrade({ ...rest, m: true }, 'usdm', 'BTCUSDT', T);
   assert.equal(sell.side, 'SELL');
   assert.notEqual(sell.marketId, buy.marketId);
+});
+
+test('deduplicates and isolates markets, accepts late fills and bounds retention', () => {
+  const book = new store.TradeStore('binance:spot:BTCUSDT', 3);
+  const trade = (a, type = 'spot') => normalizeTrade({ ...payload, a, T: T + a }, type, 'BTCUSDT', T);
+  assert.equal(book.add(trade(1)), true);
+  assert.equal(book.add(trade(3)), true);
+  assert.deepEqual(book.read().gaps.map((gap) => gap.fromId), [2]);
+  assert.equal(book.add(trade(2, 'usdm')), false);
+  assert.equal(book.add(trade(2)), true);
+  assert.equal(book.add(trade(2)), false);
+  assert.equal(book.latest.tradeId, 3);
+  assert.deepEqual(book.read().gaps, []);
+  book.add(trade(4));
+  book.add(trade(5));
+  assert.deepEqual(book.read().trades.map((row) => row.tradeId), [3, 4, 5]);
+  assert.equal(book.add(trade(1)), false);
 });
 
 test('rejects malformed trades before they can affect sequencing', () => {

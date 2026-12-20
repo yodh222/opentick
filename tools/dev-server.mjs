@@ -14,8 +14,10 @@ const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const OT = createRequire(import.meta.url)(path.join(root, 'web', 'engine.js'));
 const be = new OT.LocalBackend();
 const port = Number(process.argv[2] || process.env.OPENTICK_PORT || 8080);
+const scripts = JSON.parse(readFileSync(path.join(root, 'web', 'browser-scripts.json'), 'utf8'));
 const page = () => readFileSync(path.join(root, 'web', 'terminal.src.html'), 'utf8')
-  .replace('<script>/*ENGINE*/</script>', `<script>${readFileSync(path.join(root, 'web', 'engine.js'), 'utf8')}</script>`);
+  .replace('<script>/*ENGINE*/</script>', () =>
+    `<script>\n${scripts.map((name) => readFileSync(path.join(root, 'web', name), 'utf8').replace(/\r\n/g, '\n')).join('\n')}</script>`);
 
 // The same request rules as the native server: a malformed number is an error, not a default.
 const num = (q, k) => {

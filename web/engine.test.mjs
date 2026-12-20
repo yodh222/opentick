@@ -294,7 +294,7 @@ await be.replayAction({ symbol: 1, action: 'stop' });
   await live.createAlert({ symbol: 1, kind: 'horizontal', p1: 47100, label: 'live test' });
   const seen = [];
   live.subscribe((p) => seen.push(p));
-  sock.onmessage({ data: JSON.stringify({ stream: 'btcusdt@aggTrade', data: { e: 'aggTrade', s: 'BTCUSDT', p: '47200', q: '0.5' } }) });
+  sock.onmessage({ data: JSON.stringify({ stream: 'btcusdt@aggTrade', data: { e: 'aggTrade', s: 'BTCUSDT', a: 8, T: Date.now(), m: false, p: '47200', q: '0.5' } }) });
   sock.onmessage({ data: JSON.stringify({ stream: 'btcusdt@bookTicker', data: { s: 'BTCUSDT', b: '47199.9', a: '47200.1' } }) });
   live.tick(Date.now());
   assert.equal(seen[0].quotes[0].last, 47200);
@@ -306,9 +306,9 @@ await be.replayAction({ symbol: 1, action: 'stop' });
   assert.equal(w.candles[w.candles.length - 1].c, 47200);
   // paper trading at the live price
   // trades with ids: an older id (replayed after a reconnect) is ignored
-  sock.onmessage({ data: JSON.stringify({ data: { e: 'aggTrade', s: 'BTCUSDT', a: 10, p: '47200', q: '0.1' } }) });
-  sock.onmessage({ data: JSON.stringify({ data: { e: 'aggTrade', s: 'BTCUSDT', a: 9, p: '1', q: '0.1' } }) });
-  sock.onmessage({ data: JSON.stringify({ data: { e: 'aggTrade', s: 'BTCUSDT', a: 11, p: 'NaN', q: '0.1' } }) });
+  sock.onmessage({ data: JSON.stringify({ data: { e: 'aggTrade', s: 'BTCUSDT', a: 10, T: Date.now(), m: false, p: '47200', q: '0.1' } }) });
+  sock.onmessage({ data: JSON.stringify({ data: { e: 'aggTrade', s: 'BTCUSDT', a: 9, T: Date.now(), m: false, p: '1', q: '0.1' } }) });
+  sock.onmessage({ data: JSON.stringify({ data: { e: 'aggTrade', s: 'BTCUSDT', a: 11, T: Date.now(), m: false, p: 'NaN', q: '0.1' } }) });
   assert.equal(live.markets[0].last, 47200, 'out-of-order and invalid trades are skipped');
   // no messages for 15 s: the feed is stale, ticks stop marking, the socket is reopened
   const before = sock;
@@ -319,7 +319,7 @@ await be.replayAction({ symbol: 1, action: 'stop' });
   const n0 = seen.length;
   live.tick(Date.now());
   assert.equal(seen[n0].feed, 'stale');
-  sock.onmessage({ data: JSON.stringify({ data: { e: 'aggTrade', s: 'BTCUSDT', a: 12, p: '47200', q: '0.1' } }) });
+  sock.onmessage({ data: JSON.stringify({ data: { e: 'aggTrade', s: 'BTCUSDT', a: 12, T: Date.now(), m: false, p: '47200', q: '0.1' } }) });
   assert.equal(live.stale, false, 'a message ends the stale state');
   live.tick(Date.now());
   assert.equal(seen[seen.length - 1].feed, 'live');

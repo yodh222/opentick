@@ -9,6 +9,10 @@
 (function (root) {
   'use strict';
 
+  const isNode = typeof module !== 'undefined' && module.exports;
+  const { marketId, normalizeTrade } = isNode ? require('./market-data/trades.js') : root.OTTrades;
+  const { TradeStore } = isNode ? require('./market-data/trade-store.js') : root.OTTradeStore;
+
   const SCALE = 1000000;
   const INITIAL_EQUITY_MICRO = 100000000000;
   const FEE_BPS = 4;
@@ -769,11 +773,12 @@
       this.WS = opts.WebSocket || (typeof WebSocket !== 'undefined' ? WebSocket : null);
       this.cache = new Map(); this.inflight = new Map();
       this.book = {}; this.change = {}; this.vol = {}; this.lastTrade = {}; this.bookCache = {};
-      this.lastTradeId = {}; this.lastBookId = {}; this.stale = false; this.lastMsg = 0;
+      this.lastBookId = {}; this.stale = false; this.lastMsg = 0;
       for (const m of this.markets) {
         const id = m.inst.id;
         m.inst = { ...m.inst, symbol: LIVE_PAIRS[id], quote: 'USDT', tick: LIVE_TICKS[id] };
         m.pair = LIVE_PAIRS[id];
+        m.trades = new TradeStore(marketId('spot', m.pair));
         this.vol[id] = 0;
       }
     }
@@ -893,12 +898,11 @@
         }
         const id = m.inst.id;
         if (d.e === 'aggTrade') {
-          // Trades arrive in id order; a repeated or older one (after a reconnect) is skipped.
-          const tid = d.a === undefined ? NaN : num(d.a);
-          if (Number.isFinite(tid)) { if (this.lastTradeId[id] !== undefined && tid <= this.lastTradeId[id]) return; this.lastTradeId[id] = tid; }
-          const p = num(d.p), q = num(d.q);
-          if (!(p > 0)) return;
-          m.last = p; if (q > 0) this.vol[id] += q; this.lastTrade[id] = Date.now();
+          const trade = normalizeTrade(d, 'spot', m.pair);
+          if (!m.trades.add(trade)) return;
+          if (m.trades.latest === trade) m.last = trade.price;
+          this.vol[id] += trade.quantity;
+          this.lastTrade[id] = trade.timestamp;
         } else if (d.e === '24hrMiniTicker') {
           const o = num(d.o), c = num(d.c);
           if (o > 0 && c > 0) this.change[id] = ((c - o) / o) * 100;
