@@ -85,17 +85,18 @@
         key, price: this.bucket.price(key), ...metrics(volume.buy, volume.sell),
         quote: metrics(volume.buyQuote, volume.sellQuote),
       }));
-      let buy = 0, sell = 0, buyQuote = 0, sellQuote = 0, poc = levels[0];
+      let buy = 0, sell = 0, buyQuote = 0, sellQuote = 0, poc = levels[0], quotePoc = levels[0];
       for (const level of levels) {
         buy += level.buyVolume;
         sell += level.sellVolume;
         buyQuote += level.quote.buyVolume;
         sellQuote += level.quote.sellVolume;
         if (level.totalVolume > poc.totalVolume) poc = level;
+        if (level.quote.totalVolume > quotePoc.quote.totalVolume) quotePoc = level;
       }
       candle.result = { timestamp, open: candle.first.price, close: candle.last.price,
         high: candle.high, low: candle.low, ...metrics(buy, sell),
-        quote: metrics(buyQuote, sellQuote), levels, poc: poc.price };
+        quote: metrics(buyQuote, sellQuote), levels, poc: poc.price, quotePoc: quotePoc.price };
       return candle.result;
     }
   }

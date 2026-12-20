@@ -36,7 +36,7 @@
         const label = showText && (settings.mode === 'delta' && v > 0 ? '+' : '') + number(v);
         fill(x - half, y, half * 2, h, color, v, label);
       }
-      if (settings.poc && level.price === bar.poc) {
+      if (settings.poc && level.price === (settings.quote ? bar.quotePoc : bar.poc)) {
         ctx.strokeStyle = '#eab660';
         ctx.strokeRect(x - half, y, half * 2, h);
       }
@@ -112,19 +112,20 @@
     ctx.restore();
   }
 
-  function indicator(ctx, points, pane, xOf, width, barWidth, kind) {
+  function indicator(ctx, points, pane, xOf, width, barWidth, kind, options) {
     const key = kind === 'cvd' ? 'cvd' : 'delta';
     const values = points.map((point) => point?.[key]).filter(Number.isFinite);
     ctx.save();
     ctx.beginPath();
     ctx.rect(0, pane.y, width, pane.h);
     ctx.clip();
-    const label = points.at(-1);
+    const label = points[options.legendIndex] || points.at(-1);
     ctx.fillStyle = '#a3acbd';
     ctx.font = '11px monospace';
     ctx.textBaseline = 'top';
     const status = !values.length ? ' · no coverage' : label?.complete ? '' : ' · partial';
-    ctx.fillText((kind === 'cvd' ? 'CVD' : 'Executed volume delta') + status, 10, pane.y + 4);
+    const value = Number.isFinite(label?.[key]) ? ` ${+label[key].toPrecision(6)} ${options.unit}` : '';
+    ctx.fillText((kind === 'cvd' ? `CVD · ${options.baseline}` : 'Executed volume delta') + value + status, 10, pane.y + 4, width - 20);
     if (!values.length) { ctx.restore(); return; }
     const min = kind === 'cvd' ? Math.min(...values) : -Math.max(...values.map(Math.abs));
     const max = kind === 'cvd' ? Math.max(...values) : -min;
