@@ -12,6 +12,7 @@
   const isNode = typeof module !== 'undefined' && module.exports;
   const { marketId, normalizeTrade } = isNode ? require('./market-data/trades.js') : root.OTTrades;
   const { TradeStore } = isNode ? require('./market-data/trade-store.js') : root.OTTradeStore;
+  const { Footprint, candleStart, klineDelta } = isNode ? require('./orderflow/footprint.js') : root.OTFootprint;
 
   const SCALE = 1000000;
   const INITIAL_EQUITY_MICRO = 100000000000;
@@ -772,14 +773,14 @@
       this.fetchImpl = opts.fetch || ((...a) => fetch(...a));
       this.WS = opts.WebSocket || (typeof WebSocket !== 'undefined' ? WebSocket : null);
       this.cache = new Map(); this.inflight = new Map();
-      this.book = {}; this.change = {}; this.vol = {}; this.lastTrade = {}; this.bookCache = {};
+      this.book = {}; this.change = {}; this.lastTrade = {}; this.bookCache = {};
       this.lastBookId = {}; this.stale = false; this.lastMsg = 0;
       for (const m of this.markets) {
         const id = m.inst.id;
         m.inst = { ...m.inst, symbol: LIVE_PAIRS[id], quote: 'USDT', tick: LIVE_TICKS[id] };
         m.pair = LIVE_PAIRS[id];
         m.trades = new TradeStore(marketId('spot', m.pair));
-        this.vol[id] = 0;
+        m.tickText = LIVE_TICKS[id].toFixed(8);
       }
     }
     static async create(opts = {}) {
@@ -807,10 +808,22 @@
       }
       try {
         const syms = encodeURIComponent(JSON.stringify(this.markets.map((m) => m.pair)));
-        const [stats, books] = await Promise.all([this.getJson(`/api/v3/ticker/24hr?symbols=${syms}`), this.getJson(`/api/v3/ticker/bookTicker?symbols=${syms}`)]);
+        const [stats, books, metadata] = await Promise.all([
+          this.getJson(`/api/v3/ticker/24hr?symbols=${syms}`),
+          this.getJson(`/api/v3/ticker/bookTicker?symbols=${syms}`),
+          this.getJson(`/api/v3/exchangeInfo?symbols=${syms}`).catch(() => null),
+        ]);
         for (const m of this.markets) {
           const st = stats.find((x) => x.symbol === m.pair); if (st) this.change[m.inst.id] = +st.priceChangePercent;
           const bk = books.find((x) => x.symbol === m.pair); if (bk) this.book[m.inst.id] = { bid: +bk.bidPrice, ask: +bk.askPrice };
+          const info = metadata?.symbols?.find((x) => x.symbol === m.pair);
+          const price = info?.filters?.find((x) => x.filterType === 'PRICE_FILTER');
+          const lot = info?.filters?.find((x) => x.filterType === 'LOT_SIZE');
+          if (price && +price.tickSize > 0) {
+            m.tickText = price.tickSize;
+            Object.assign(m.inst, { tick: +price.tickSize, base: info.baseAsset,
+              quote: info.quoteAsset, quantityStep: Number(lot?.stepSize) || null });
+          }
         }
       } catch (_) { /* 24h change and best bid/ask arrive with the stream too */ }
       this.lastMsg = Date.now();
@@ -839,8 +852,16 @@
       if (this.inflight.has(key)) return have && !force ? Promise.resolve() : this.inflight.get(key);
       const p = this.getJson(`/api/v3/klines?symbol=${m.pair}&interval=${tf}&limit=${KLINE_LIMIT}`, timeoutMs)
         .then((rows) => {
-          const bars = rows.map((k) => ({ t: Math.floor(k[0] / 1000), o: +k[1], h: +k[2], l: +k[3], c: +k[4], v: +k[5] }));
-          this.cache.set(key, { bars, at: Date.now() });
+          const at = Date.now();
+          const bars = rows.map((k) => ({ t: Math.floor(k[0] / 1000), o: +k[1], h: +k[2], l: +k[3], c: +k[4], v: +k[5],
+            delta: k[6] < at ? klineDelta(k) : null, quoteDelta: k[6] < at ? klineDelta(k, true) : null }));
+          const entry = { bars, at, restTail: bars.at(-1)?.t, lastId: -1 };
+          this.cache.set(key, entry);
+          // Keep stream-only candles newer than the REST tail. The open REST candle's
+          // volume stays authoritative because its response has no last aggregate ID.
+          const pending = have?.bars.filter((bar) => bar.t > entry.restTail) || [];
+          entry.bars.push(...pending);
+          if (m.trades.latest) this.updateLiveBar(entry, tf, m.trades.latest, pending.length > 0);
         })
         .catch((e) => { if (!have) throw e; have.at = Date.now() - REFRESH_MS / 2; })
         .finally(() => this.inflight.delete(key));
@@ -860,6 +881,17 @@
       await this.ensure(m, tf);
       if (m.replay.state !== 'off') await this.ensure(m, m.replay.tf);
       return super.candles({ ...q, tf, limit: Math.min(q.limit || 500, KLINE_LIMIT) });
+    }
+    getFootprint(symbol, tf, ticks) {
+      const m = this.market(symbol), store = m.trades;
+      const key = `${store.marketId}|${tf}|${ticks}`;
+      const coverage = store.read();
+      if (this.activeFootprint?.key !== key || this.activeFootprint.floor !== store.floor) {
+        const chart = new Footprint(store.marketId, tf, m.tickText, ticks);
+        for (const trade of coverage.trades) chart.add(trade);
+        this.activeFootprint = { key, floor: store.floor, chart };
+      }
+      return { chart: this.activeFootprint.chart, coverage };
     }
     async dom(sym, levels = 12) {
       const m = this.market(sym), want = Math.min(50, Math.max(1, levels));
@@ -900,8 +932,14 @@
         if (d.e === 'aggTrade') {
           const trade = normalizeTrade(d, 'spot', m.pair);
           if (!m.trades.add(trade)) return;
-          if (m.trades.latest === trade) m.last = trade.price;
-          this.vol[id] += trade.quantity;
+          if (this.activeFootprint?.chart.marketId === trade.marketId) this.activeFootprint.chart.add(trade);
+          if (m.trades.latest === trade) {
+            m.last = trade.price;
+            for (const tf of Object.keys(TF_SECS)) {
+              const entry = this.cache.get(`${id}|${tf}`);
+              if (entry) this.updateLiveBar(entry, tf, trade);
+            }
+          }
           this.lastTrade[id] = trade.timestamp;
         } else if (d.e === '24hrMiniTicker') {
           const o = num(d.o), c = num(d.c);
@@ -918,14 +956,20 @@
       ws.onerror = () => { try { ws.close(); } catch (_) { /* closing anyway */ } };
     }
     nextPrice(m) {
-      const id = m.inst.id, vol = this.vol[id];
-      this.vol[id] = 0;
-      return { price: m.last, vol };
+      return { price: m.last, vol: 0 };
     }
-    ingest(m, tSec, price, vol) {
-      for (const tf of Object.keys(TF_SECS)) {
-        const c = this.cache.get(`${m.inst.id}|${tf}`);
-        if (c) ingestAligned(c.bars, TF_SECS[tf], tSec, price, vol);
+    ingest() { /* live candles use exchange trade timestamps in updateLiveBar */ }
+    updateLiveBar(entry, tf, trade, alreadyCounted = false) {
+      const t = candleStart(trade.timestamp, tf) / 1000, last = entry.bars.at(-1);
+      if (!last || t < last.t || trade.tradeId <= entry.lastId) return;
+      entry.lastId = trade.tradeId;
+      if (t > last.t) {
+        entry.bars.push({ t, o: trade.price, h: trade.price, l: trade.price, c: trade.price, v: trade.quantity });
+      } else {
+        last.c = trade.price;
+        last.h = Math.max(last.h, trade.price);
+        last.l = Math.min(last.l, trade.price);
+        if (t > entry.restTail && !alreadyCounted) last.v += trade.quantity;
       }
     }
     close() {

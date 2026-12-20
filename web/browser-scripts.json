@@ -1,5 +1,7 @@
 [
   "market-data/trades.js",
   "market-data/trade-store.js",
+  "orderflow/footprint.js",
+  "renderers/orderflow.js",
   "engine.js"
 ]

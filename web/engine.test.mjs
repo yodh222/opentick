@@ -270,7 +270,8 @@ await be.replayAction({ symbol: 1, action: 'stop' });
     const json = (body) => ({ ok: true, status: 200, json: async () => body });
     if (u.pathname === '/api/v3/klines') {
       const step = IV[u.searchParams.get('interval')], n = +u.searchParams.get('limit');
-      const end = Math.floor(now / step) * step;
+      const origin = step === 604800 ? 345600 : 0;
+      const end = Math.floor((now - origin) / step) * step + origin;
       return json(Array.from({ length: n }, (_, i) => { const p = base[sym] * (1 + 0.001 * Math.sin(i)); return [(end - (n - 1 - i) * step) * 1000, String(p), String(p * 1.002), String(p * 0.998), String(p * 1.0005), '12.5']; }));
     }
     if (u.pathname === '/api/v3/ticker/24hr') return json(Object.keys(base).map((s) => ({ symbol: s, priceChangePercent: '1.25' })));
@@ -302,6 +303,8 @@ await be.replayAction({ symbol: 1, action: 'stop' });
   assert.equal(seen[0].events.filter((e) => e.type === 'alert').length, 1, 'alert fired on the live cross');
   const c1 = await live.candles({ symbol: 1, tf: '1m', limit: 10 });
   assert.equal(c1.candles[c1.candles.length - 1].c, 47200);
+  assert.equal(c1.candles[c1.candles.length - 1].v, 12.5, 'REST candle volume is counted once');
+  assert.equal(live.getFootprint(1, '1m', 1).chart.get(Math.floor(Date.now() / 60000) * 60000).delta, 0.5);
   const w = await live.candles({ symbol: 1, tf: '1w', limit: 10 });
   assert.equal(w.candles[w.candles.length - 1].c, 47200);
   // paper trading at the live price

@@ -179,6 +179,10 @@ footer{background:var(--panel);border-top:1px solid var(--border);display:flex;f
     <div class="menu ind-menu" id="indMenu"></div>
   </div>
   <button class="hbtn" id="replayBtn" title="Bar replay">⟲ Replay</button>
+  <div class="sym" id="flowControls" hidden>
+    <button class="hbtn" id="flowBtn" type="button">Order flow ▾</button>
+    <div class="menu ind-menu" id="flowMenu"></div>
+  </div>
   <div class="spacer"></div>
   <a class="follow" href="https://x.com/intent/follow?screen_name=RitOnchain" target="_blank" rel="noopener" title="OpenTick is built by @RitOnchain. Follow on X for more open-source tools like this"><i class="pfp"></i>Follow @RitOnchain <svg viewBox="0 0 24 24"><path d="M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231zm-1.161 17.52h1.833L7.084 4.126H5.117z"/></svg></a>
   <span class="mode" id="mode">CONNECTING</span>
@@ -351,6 +355,218 @@ footer{background:var(--panel);border-top:1px solid var(--border);display:flex;f
   else root.OTTradeStore = api;
 })(typeof window !== 'undefined' ? window : globalThis);
 
+(function (root) {
+  'use strict';
+
+  const DAY = 86400000;
+  const WEEK = 7 * DAY;
+  const STEPS = { '1m': 60000, '5m': 300000, '15m': 900000, '30m': 1800000,
+    '1h': 3600000, '4h': 14400000, '1d': DAY, '1w': WEEK };
+
+  function candleStart(timestamp, timeframe) {
+    const step = STEPS[timeframe];
+    if (!step) throw new RangeError('Invalid timeframe');
+    const origin = step === WEEK ? 4 * DAY : 0; // 1970-01-05, Monday UTC
+    return Math.floor((timestamp - origin) / step) * step + origin;
+  }
+
+  function decimalUnits(text) {
+    const match = /^(\d+)(?:\.(\d{1,12}))?$/.exec(text);
+    if (!match) throw new RangeError('Invalid price precision');
+    return BigInt(match[1] + (match[2] || '').padEnd(12, '0'));
+  }
+
+  function metrics(buyVolume, sellVolume) {
+    const totalVolume = buyVolume + sellVolume;
+    const delta = buyVolume - sellVolume;
+    return { buyVolume, sellVolume, totalVolume, delta,
+      deltaPercent: totalVolume ? delta / totalVolume * 100 : 0 };
+  }
+
+  function priceBucket(tickSize, ticksPerRow) {
+    if (!Number.isSafeInteger(ticksPerRow) || ticksPerRow < 1 || ticksPerRow > 100000000) {
+      throw new RangeError('Invalid ticks per row');
+    }
+    const width = decimalUnits(tickSize) * BigInt(ticksPerRow);
+    if (width <= 0n) throw new RangeError('Invalid tick size');
+    return {
+      key: (price) => decimalUnits(price) / width,
+      price: (key) => Number(key * width) / 1e12,
+      width: Number(width) / 1e12,
+    };
+  }
+
+  function addVolume(level, trade) {
+    if (trade.side === 'BUY') {
+      level.buy += trade.quantity;
+      level.buyQuote += trade.quoteQuantity;
+    } else {
+      level.sell += trade.quantity;
+      level.sellQuote += trade.quoteQuantity;
+    }
+  }
+
+  const emptyLevel = () => ({ buy: 0, sell: 0, buyQuote: 0, sellQuote: 0 });
+  const tradeOrder = (a, b) => a.timestamp - b.timestamp || a.tradeId - b.tradeId;
+
+  class Footprint {
+    constructor(marketId, timeframe, tickSize, ticksPerRow) {
+      this.marketId = marketId;
+      this.timeframe = timeframe;
+      this.bucket = priceBucket(tickSize, ticksPerRow);
+      this.candles = new Map();
+    }
+
+    add(trade) {
+      if (trade.marketId !== this.marketId) return;
+      const timestamp = candleStart(trade.timestamp, this.timeframe);
+      let candle = this.candles.get(timestamp);
+      if (!candle) {
+        candle = { first: trade, last: trade, high: trade.price, low: trade.price, levels: new Map() };
+        this.candles.set(timestamp, candle);
+      }
+      if (tradeOrder(trade, candle.first) < 0) candle.first = trade;
+      if (tradeOrder(trade, candle.last) > 0) candle.last = trade;
+      candle.high = Math.max(candle.high, trade.price);
+      candle.low = Math.min(candle.low, trade.price);
+      const key = this.bucket.key(trade.priceText);
+      if (!candle.levels.has(key)) candle.levels.set(key, emptyLevel());
+      addVolume(candle.levels.get(key), trade);
+      candle.result = null;
+    }
+
+    get(timestamp) {
+      const candle = this.candles.get(timestamp);
+      if (!candle || candle.result) return candle?.result;
+      const levels = [...candle.levels].sort(([a], [b]) => a < b ? -1 : 1).map(([key, volume]) => ({
+        key, price: this.bucket.price(key), ...metrics(volume.buy, volume.sell),
+        quote: metrics(volume.buyQuote, volume.sellQuote),
+      }));
+      let buy = 0, sell = 0, buyQuote = 0, sellQuote = 0, poc = levels[0];
+      for (const level of levels) {
+        buy += level.buyVolume;
+        sell += level.sellVolume;
+        buyQuote += level.quote.buyVolume;
+        sellQuote += level.quote.sellVolume;
+        if (level.totalVolume > poc.totalVolume) poc = level;
+      }
+      candle.result = { timestamp, open: candle.first.price, close: candle.last.price,
+        high: candle.high, low: candle.low, ...metrics(buy, sell),
+        quote: metrics(buyQuote, sellQuote), levels, poc: poc.price };
+      return candle.result;
+    }
+  }
+
+  // Closed klines provide candle delta, while footprints always use executions.
+  function klineDelta(row, quote = false) {
+    const total = Number(row[quote ? 7 : 5]), buy = Number(row[quote ? 10 : 9]);
+    return Number.isFinite(total) && buy >= 0 && buy <= total ? metrics(buy, total - buy) : null;
+  }
+
+  function cumulativeDelta(points, { anchor = -Infinity, daily = false } = {}) {
+    let total = 0, complete = true, session;
+    return points.map((point) => {
+      if (point.timestamp < anchor) return { ...point, cvd: null, complete: false };
+      const day = candleStart(point.timestamp, '1d');
+      if (daily && day !== session) { total = 0; complete = true; session = day; }
+      if (!point.complete) complete = false;
+      if (Number.isFinite(point.delta)) total += point.delta;
+      return { ...point, cvd: Number.isFinite(point.delta) ? total : null, complete };
+    });
+  }
+
+  const api = { STEPS, candleStart, Footprint, klineDelta, cumulativeDelta };
+  if (typeof module !== 'undefined' && module.exports) module.exports = api;
+  else root.OTFootprint = api;
+})(typeof window !== 'undefined' ? window : globalThis);
+
+(function (root) {
+  'use strict';
+
+  function footprint(ctx, bar, x, width, yOf, step, settings) {
+    if (!bar) return;
+    const height = Math.abs(yOf(step) - yOf(0));
+    const half = width * 0.46, showText = settings.labels && width >= 65 && height >= 13;
+    const max = Math.max(...bar.levels.map((level) => (settings.quote ? level.quote : level).totalVolume), 1e-15);
+    const compact = settings.compact;
+    const number = (v) => compact && Math.abs(v) >= 1000 ? `${+(v / 1000).toPrecision(3)}k`
+      : compact ? String(+v.toPrecision(3)) : String(+v.toFixed(12));
+    ctx.save();
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.font = '10px monospace';
+    const fill = (left, top, w, h, color, v, label) => {
+      ctx.globalAlpha = 0.13 + 0.77 * Math.sqrt(Math.abs(v) / max);
+      ctx.fillStyle = color;
+      ctx.fillRect(left, top, w, h);
+      ctx.globalAlpha = 1;
+      if (showText && label) {
+        ctx.fillStyle = '#f0f3fa';
+        ctx.fillText(label, left + w / 2, top + h / 2, Math.max(1, w - 3));
+      }
+    };
+    for (const level of bar.levels) {
+      const y = yOf(level.price + step), h = Math.max(1, height - 1);
+      if (y + h < 0 || y > (settings.plotHeight || ctx.canvas.clientHeight)) continue;
+      const volume = settings.quote ? level.quote : level;
+      if (settings.mode === 'bidask') {
+        fill(x - half, y, half, h, settings.sell, volume.sellVolume, showText && number(volume.sellVolume));
+        fill(x, y, half, h, settings.buy, volume.buyVolume, showText && number(volume.buyVolume));
+      } else {
+        const v = settings.mode === 'delta' ? volume.delta : volume.totalVolume;
+        const color = settings.mode === 'volume' || v === 0 ? settings.neutral : v > 0 ? settings.positive : settings.negative;
+        const label = showText && (settings.mode === 'delta' && v > 0 ? '+' : '') + number(v);
+        fill(x - half, y, half * 2, h, color, v, label);
+      }
+      if (settings.poc && level.price === bar.poc) {
+        ctx.strokeStyle = '#eab660';
+        ctx.strokeRect(x - half, y, half * 2, h);
+      }
+    }
+    ctx.restore();
+  }
+
+  function indicator(ctx, points, pane, xOf, width, barWidth, kind) {
+    const key = kind === 'cvd' ? 'cvd' : 'delta';
+    const values = points.map((point) => point?.[key]).filter(Number.isFinite);
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(0, pane.y, width, pane.h);
+    ctx.clip();
+    const label = points.at(-1);
+    ctx.fillStyle = '#a3acbd';
+    ctx.font = '11px monospace';
+    ctx.textBaseline = 'top';
+    const status = !values.length ? ' · no coverage' : label?.complete ? '' : ' · partial';
+    ctx.fillText((kind === 'cvd' ? 'CVD' : 'Executed volume delta') + status, 10, pane.y + 4);
+    if (!values.length) { ctx.restore(); return; }
+    const min = kind === 'cvd' ? Math.min(...values) : -Math.max(...values.map(Math.abs));
+    const max = kind === 'cvd' ? Math.max(...values) : -min;
+    const y = (v) => pane.y + 20 + (max - v) / (max - min || 1) * Math.max(1, pane.h - 25);
+    let previous = null;
+    points.forEach((point, i) => {
+      const value = point?.[key], x = xOf(i);
+      if (!Number.isFinite(value)) { previous = null; return; }
+      if (kind === 'cvd') {
+        ctx.strokeStyle = point.complete ? '#60a5fa' : '#c29358';
+        ctx.setLineDash(point.complete ? [] : [3, 3]);
+        ctx.beginPath();
+        ctx.moveTo(previous?.x ?? x - 1, previous?.y ?? y(value));
+        ctx.lineTo(x, y(value));
+        ctx.stroke();
+        previous = { x, y: y(value) };
+      } else {
+        ctx.fillStyle = value >= 0 ? '#16c784' : '#ea3943';
+        ctx.globalAlpha = point.complete ? 0.9 : 0.4;
+        ctx.fillRect(x - barWidth / 2, Math.min(y(0), y(value)), barWidth, Math.max(1, Math.abs(y(value) - y(0))));
+      }
+    });
+    ctx.restore();
+  }
+
+  root.OTFlowRender = { footprint, indicator };
+})(window);
+
 /*
  * OpenTick, built by @RitOnchain (https://x.com/RitOnchain).
  *
@@ -365,6 +581,7 @@ footer{background:var(--panel);border-top:1px solid var(--border);display:flex;f
   const isNode = typeof module !== 'undefined' && module.exports;
   const { marketId, normalizeTrade } = isNode ? require('./market-data/trades.js') : root.OTTrades;
   const { TradeStore } = isNode ? require('./market-data/trade-store.js') : root.OTTradeStore;
+  const { Footprint, candleStart, klineDelta } = isNode ? require('./orderflow/footprint.js') : root.OTFootprint;
 
   const SCALE = 1000000;
   const INITIAL_EQUITY_MICRO = 100000000000;
@@ -1125,14 +1342,14 @@ footer{background:var(--panel);border-top:1px solid var(--border);display:flex;f
       this.fetchImpl = opts.fetch || ((...a) => fetch(...a));
       this.WS = opts.WebSocket || (typeof WebSocket !== 'undefined' ? WebSocket : null);
       this.cache = new Map(); this.inflight = new Map();
-      this.book = {}; this.change = {}; this.vol = {}; this.lastTrade = {}; this.bookCache = {};
+      this.book = {}; this.change = {}; this.lastTrade = {}; this.bookCache = {};
       this.lastBookId = {}; this.stale = false; this.lastMsg = 0;
       for (const m of this.markets) {
         const id = m.inst.id;
         m.inst = { ...m.inst, symbol: LIVE_PAIRS[id], quote: 'USDT', tick: LIVE_TICKS[id] };
         m.pair = LIVE_PAIRS[id];
         m.trades = new TradeStore(marketId('spot', m.pair));
-        this.vol[id] = 0;
+        m.tickText = LIVE_TICKS[id].toFixed(8);
       }
     }
     static async create(opts = {}) {
@@ -1160,10 +1377,22 @@ footer{background:var(--panel);border-top:1px solid var(--border);display:flex;f
       }
       try {
         const syms = encodeURIComponent(JSON.stringify(this.markets.map((m) => m.pair)));
-        const [stats, books] = await Promise.all([this.getJson(`/api/v3/ticker/24hr?symbols=${syms}`), this.getJson(`/api/v3/ticker/bookTicker?symbols=${syms}`)]);
+        const [stats, books, metadata] = await Promise.all([
+          this.getJson(`/api/v3/ticker/24hr?symbols=${syms}`),
+          this.getJson(`/api/v3/ticker/bookTicker?symbols=${syms}`),
+          this.getJson(`/api/v3/exchangeInfo?symbols=${syms}`).catch(() => null),
+        ]);
         for (const m of this.markets) {
           const st = stats.find((x) => x.symbol === m.pair); if (st) this.change[m.inst.id] = +st.priceChangePercent;
           const bk = books.find((x) => x.symbol === m.pair); if (bk) this.book[m.inst.id] = { bid: +bk.bidPrice, ask: +bk.askPrice };
+          const info = metadata?.symbols?.find((x) => x.symbol === m.pair);
+          const price = info?.filters?.find((x) => x.filterType === 'PRICE_FILTER');
+          const lot = info?.filters?.find((x) => x.filterType === 'LOT_SIZE');
+          if (price && +price.tickSize > 0) {
+            m.tickText = price.tickSize;
+            Object.assign(m.inst, { tick: +price.tickSize, base: info.baseAsset,
+              quote: info.quoteAsset, quantityStep: Number(lot?.stepSize) || null });
+          }
         }
       } catch (_) { /* 24h change and best bid/ask arrive with the stream too */ }
       this.lastMsg = Date.now();
@@ -1192,8 +1421,16 @@ footer{background:var(--panel);border-top:1px solid var(--border);display:flex;f
       if (this.inflight.has(key)) return have && !force ? Promise.resolve() : this.inflight.get(key);
       const p = this.getJson(`/api/v3/klines?symbol=${m.pair}&interval=${tf}&limit=${KLINE_LIMIT}`, timeoutMs)
         .then((rows) => {
-          const bars = rows.map((k) => ({ t: Math.floor(k[0] / 1000), o: +k[1], h: +k[2], l: +k[3], c: +k[4], v: +k[5] }));
-          this.cache.set(key, { bars, at: Date.now() });
+          const at = Date.now();
+          const bars = rows.map((k) => ({ t: Math.floor(k[0] / 1000), o: +k[1], h: +k[2], l: +k[3], c: +k[4], v: +k[5],
+            delta: k[6] < at ? klineDelta(k) : null, quoteDelta: k[6] < at ? klineDelta(k, true) : null }));
+          const entry = { bars, at, restTail: bars.at(-1)?.t, lastId: -1 };
+          this.cache.set(key, entry);
+          // Keep stream-only candles newer than the REST tail. The open REST candle's
+          // volume stays authoritative because its response has no last aggregate ID.
+          const pending = have?.bars.filter((bar) => bar.t > entry.restTail) || [];
+          entry.bars.push(...pending);
+          if (m.trades.latest) this.updateLiveBar(entry, tf, m.trades.latest, pending.length > 0);
         })
         .catch((e) => { if (!have) throw e; have.at = Date.now() - REFRESH_MS / 2; })
         .finally(() => this.inflight.delete(key));
@@ -1213,6 +1450,17 @@ footer{background:var(--panel);border-top:1px solid var(--border);display:flex;f
       await this.ensure(m, tf);
       if (m.replay.state !== 'off') await this.ensure(m, m.replay.tf);
       return super.candles({ ...q, tf, limit: Math.min(q.limit || 500, KLINE_LIMIT) });
+    }
+    getFootprint(symbol, tf, ticks) {
+      const m = this.market(symbol), store = m.trades;
+      const key = `${store.marketId}|${tf}|${ticks}`;
+      const coverage = store.read();
+      if (this.activeFootprint?.key !== key || this.activeFootprint.floor !== store.floor) {
+        const chart = new Footprint(store.marketId, tf, m.tickText, ticks);
+        for (const trade of coverage.trades) chart.add(trade);
+        this.activeFootprint = { key, floor: store.floor, chart };
+      }
+      return { chart: this.activeFootprint.chart, coverage };
     }
     async dom(sym, levels = 12) {
       const m = this.market(sym), want = Math.min(50, Math.max(1, levels));
@@ -1253,8 +1501,14 @@ footer{background:var(--panel);border-top:1px solid var(--border);display:flex;f
         if (d.e === 'aggTrade') {
           const trade = normalizeTrade(d, 'spot', m.pair);
           if (!m.trades.add(trade)) return;
-          if (m.trades.latest === trade) m.last = trade.price;
-          this.vol[id] += trade.quantity;
+          if (this.activeFootprint?.chart.marketId === trade.marketId) this.activeFootprint.chart.add(trade);
+          if (m.trades.latest === trade) {
+            m.last = trade.price;
+            for (const tf of Object.keys(TF_SECS)) {
+              const entry = this.cache.get(`${id}|${tf}`);
+              if (entry) this.updateLiveBar(entry, tf, trade);
+            }
+          }
           this.lastTrade[id] = trade.timestamp;
         } else if (d.e === '24hrMiniTicker') {
           const o = num(d.o), c = num(d.c);
@@ -1271,14 +1525,20 @@ footer{background:var(--panel);border-top:1px solid var(--border);display:flex;f
       ws.onerror = () => { try { ws.close(); } catch (_) { /* closing anyway */ } };
     }
     nextPrice(m) {
-      const id = m.inst.id, vol = this.vol[id];
-      this.vol[id] = 0;
-      return { price: m.last, vol };
+      return { price: m.last, vol: 0 };
     }
-    ingest(m, tSec, price, vol) {
-      for (const tf of Object.keys(TF_SECS)) {
-        const c = this.cache.get(`${m.inst.id}|${tf}`);
-        if (c) ingestAligned(c.bars, TF_SECS[tf], tSec, price, vol);
+    ingest() { /* live candles use exchange trade timestamps in updateLiveBar */ }
+    updateLiveBar(entry, tf, trade, alreadyCounted = false) {
+      const t = candleStart(trade.timestamp, tf) / 1000, last = entry.bars.at(-1);
+      if (!last || t < last.t || trade.tradeId <= entry.lastId) return;
+      entry.lastId = trade.tradeId;
+      if (t > last.t) {
+        entry.bars.push({ t, o: trade.price, h: trade.price, l: trade.price, c: trade.price, v: trade.quantity });
+      } else {
+        last.c = trade.price;
+        last.h = Math.max(last.h, trade.price);
+        last.l = Math.min(last.l, trade.price);
+        if (t > entry.restTail && !alreadyCounted) last.v += trade.quantity;
       }
     }
     close() {
@@ -1379,6 +1639,12 @@ const S = {
   view: { barW: 8, offset: 0 }, tool: 'cursor', magnet: store.get('magnet', false), drawings: store.get('drawings', {}),
   selected: null, draft: null, hover: null, side: 'LONG', kind: 'MARKET', pickReplay: false, measure: null,
 };
+const FLOW_DEFAULT = { mode: 'candle', ticks: 0, quote: false, compact: true, labels: true,
+  body: false, poc: true, delta: false, cvd: false, reset: 'history', anchor: '',
+  buy: '#16c784', sell: '#ea3943', positive: '#16c784', negative: '#ea3943', neutral: '#5878ac' };
+S.flow = { ...FLOW_DEFAULT, ...store.get('flow', {}) };
+if (!['candle', 'bidask', 'delta', 'volume'].includes(S.flow.mode)) S.flow.mode = 'candle';
+if (!Number.isSafeInteger(S.flow.ticks) || S.flow.ticks < 0 || S.flow.ticks > 100000000) S.flow.ticks = 0;
 for (const k of Object.keys(IND_DEFAULT)) S.ind[k] = Object.assign({}, IND_DEFAULT[k], S.ind[k] || {});
 
 // ---------- formatting ----------
@@ -1407,6 +1673,8 @@ function toast(title, body, cls = '') {
 // ---------- backend ----------
 S.be = await OT.connect();
 const live = S.be.source === 'binance';
+const flowSupported = typeof S.be.getFootprint === 'function';
+$('flowControls').hidden = !flowSupported;
 $('mode').textContent = S.be.kind === 'server' ? (S.be.server === 'dev' ? 'LIVE · DEV SERVER' : 'LIVE · NATIVE SERVER') : live ? 'LIVE · BINANCE DATA' : 'DEMO · SIMULATED DATA';
 $('mode').classList.toggle('live', S.be.kind === 'server' || live);
 $('mode').title = S.be.kind === 'server' ? 'Connected to the OpenTick binary'
@@ -1446,6 +1714,37 @@ function selectSymbol(id) {
   S.symbol = id; store.set('symbol', id); S.view.offset = 0; S.selected = null; S.data = null;
   $('symMenu').classList.remove('open'); syncHeader(); renderQuotes(); loadCandles(); loadDom(); loadReplay(); loadAlerts(); renderWatch(); renderTicket();
 }
+const flowOn = () => flowSupported && S.replay.state === 'off';
+function flowSettings() {
+  const modes = [['candle', 'Candlestick'], ['bidask', 'Footprint sell × buy'], ['delta', 'Footprint delta'], ['volume', 'Footprint volume']];
+  const select = (key, options) => `<select data-flow="${key}">${options.map(([v, label]) =>
+    `<option value="${v}" ${v === S.flow[key] ? 'selected' : ''}>${label}</option>`).join('')}</select>`;
+  const check = (key, text) => `<label><input type="checkbox" data-flow="${key}" ${S.flow[key] ? 'checked' : ''}>${text}</label>`;
+  $('flowMenu').innerHTML = `<label>Chart ${select('mode', modes)}</label>
+    <label>Ticks/row (0 automatic) <input type="number" min="0" max="100000000" value="${S.flow.ticks}" data-flow="ticks"></label>
+    ${check('quote', 'Quote volume')}${check('compact', 'Compact numbers')}${check('labels', 'Cell values')}
+    ${check('body', 'Candle bodies')}${check('poc', 'Point of control')}${check('delta', 'Volume delta histogram')}
+    ${check('cvd', 'Cumulative volume delta')}
+    <label>CVD reset ${select('reset', [['history', 'Available history'], ['day', 'Daily UTC'], ['anchor', 'Date (UTC)']])}</label>
+    <label>Anchor <input type="date" data-flow="anchor" value="${esc(S.flow.anchor)}"></label>
+    ${[['buy', 'Buy'], ['sell', 'Sell'], ['positive', 'Positive delta'], ['negative', 'Negative delta'], ['neutral', 'Neutral']].map(([k, label]) =>
+      `<label>${label} <input type="color" data-flow="${k}" value="${esc(S.flow[k])}"></label>`).join('')}`;
+}
+$('flowBtn').onclick = (event) => {
+  event.stopPropagation();
+  flowSettings();
+  $('flowMenu').classList.toggle('open');
+};
+$('flowMenu').onclick = (event) => event.stopPropagation();
+document.addEventListener('click', () => $('flowMenu').classList.remove('open'));
+$('flowMenu').onchange = (event) => {
+  const input = event.target, key = input.dataset.flow;
+  if (!key || !input.validity.valid) return;
+  S.flow[key] = input.type === 'checkbox' ? input.checked : input.type === 'number' ? input.valueAsNumber : input.value;
+  if (key === 'mode' && S.flow.mode !== 'candle') S.view.barW = Math.max(S.view.barW, 86);
+  store.set('flow', S.flow);
+  draw();
+};
 function renderQuotes() {
   const q = S.quotes[S.symbol] || {}, d = decimals(inst().tick);
   $('symLast').textContent = fp(q.last, d);
@@ -1483,15 +1782,15 @@ const saveDrawings = () => store.set('drawings', S.drawings);
 // ---------- data loading ----------
 let candleSeq = 0;
 async function loadCandles() {
-  const my = ++candleSeq, I = S.ind;
+  const my = ++candleSeq, I = S.ind, backend = S.be;
   try {
     const d = await S.be.candles({ symbol: S.symbol, tf: S.tf, limit: 1500, sma: I.sma.p, ema: I.ema.p, bb: I.bb.p, bbk: I.bb.k, rsi: I.rsi.p, atr: I.atr.p, stochk: I.stoch.p, stochd: I.stoch.d });
-    if (my !== candleSeq) return;
+    if (my !== candleSeq || backend !== S.be) return;
     S.data = d;
     S.maps = {};
     for (const k of ['sma', 'ema', 'bbUpper', 'bbMiddle', 'bbLower', 'vwap', 'rsi', 'macd', 'macdSignal', 'macdHist', 'atr', 'stochK', 'stochD']) S.maps[k] = new Map((d[k] || []).map((p) => [p.t, p.v]));
     draw();
-  } catch (e) { toast('Could not load candles', e.message, 'err'); }
+  } catch (e) { if (my === candleSeq && backend === S.be) toast('Could not load candles', e.message, 'err'); }
 }
 async function loadDom() { try { S.dom = await S.be.dom(S.symbol, 14); renderDom(); } catch (_) { /* next poll retries */ } }
 async function loadAccount() { try { S.account = await S.be.account(); renderAccount(); draw(); } catch (_) { /* next poll retries */ } }
@@ -1512,7 +1811,9 @@ const bars = () => (S.data ? S.data.candles : []);
 const tfSec = () => OT.TF_SECS[S.tf];
 function panes() {
   const subs = ['rsi', 'macd', 'stoch', 'atr'].filter((k) => S.ind[k].on);
-  const avail = H - TIME_H, subH = Math.min(SUB_H, Math.floor(avail * 0.18));
+  if (flowOn()) for (const k of ['delta', 'cvd']) if (S.flow[k]) subs.push(k);
+  const avail = H - TIME_H, subH = Math.max(1, Math.min(SUB_H, Math.floor(avail * 0.18),
+    Math.floor((avail - 120) / Math.max(1, subs.length))));
   const mainH = Math.max(120, avail - subs.length * subH);
   const out = [{ key: 'main', y: 0, h: mainH }];
   subs.forEach((k, i) => out.push({ key: k, y: mainH + i * subH, h: subH }));
@@ -1570,6 +1871,11 @@ function paint() {
   if (!isFinite(ph)) { ph = 1; pl = 0; }
   const pad = (ph - pl) * 0.06 || ph * 0.01 || 1;
   yScale = { hi: ph + pad, lo: pl - pad, top: main.y, h: main.h };
+  const showFootprint = flowOn() && S.flow.mode !== 'candle';
+  const showFlow = showFootprint || (flowOn() && (S.flow.delta || S.flow.cvd));
+  const tick = inst().tick || 0.01;
+  const ticks = S.flow.ticks || Math.max(1, Math.min(100000000, Math.ceil(niceStep((yScale.hi - yScale.lo) / 34) / tick)));
+  const flow = showFlow && S.data.tf === S.tf ? S.be.getFootprint(S.symbol, S.tf, ticks) : null;
   // watermark
   ctx.fillStyle = '#ffffff07'; ctx.font = `700 ${Math.min(72, W / 9)}px system-ui`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
   ctx.fillText(inst().symbol, plotW() / 2, main.y + main.h / 2); ctx.textAlign = 'left';
@@ -1603,9 +1909,13 @@ function paint() {
   // candles
   for (let i = lo; i <= hi; i++) {
     const c = b[i], x = Math.round(xOf(i)), up = c.c >= c.o, col = up ? '#16c784' : '#ea3943';
+    const footprint = showFootprint && flow?.chart.get(c.t * 1000);
+    if (footprint) OTFlowRender.footprint(ctx, footprint, x, S.view.barW, yOf, flow.chart.bucket.width, { ...S.flow, plotHeight: main.h });
+    if (showFootprint && !S.flow.body) continue;
+    const bodyWidth = showFootprint ? Math.min(4, bw) : bw;
     ctx.fillStyle = col; ctx.fillRect(x, yOf(c.h), 1, Math.max(1, yOf(c.l) - yOf(c.h)));
     const top = yOf(Math.max(c.o, c.c)), bot = yOf(Math.min(c.o, c.c));
-    ctx.fillRect(Math.round(x - bw / 2) + (bw < 2 ? 0 : 0), top, Math.max(1, Math.round(bw)), Math.max(1, bot - top));
+    ctx.fillRect(Math.round(x - bodyWidth / 2), top, Math.max(1, Math.round(bodyWidth)), Math.max(1, bot - top));
   }
   // overlays
   const series = (key, color, w = 1.4, dash = null) => {
@@ -1637,7 +1947,13 @@ function paint() {
     axisTag(ly, fp(lastP, d), col, lastC.c >= lastC.o ? '#04140d' : '#fff');
   }
   // sub panes
-  for (const p of P.slice(1)) paintSub(p, lo, hi, mono);
+  const points = flow && (S.flow.delta || S.flow.cvd) ? flowPoints(b, flow) : [];
+  for (const p of P.slice(1)) {
+    if (p.key === 'delta' || p.key === 'cvd') {
+      line(0, p.y + 0.5, W, p.y + 0.5, '#222836');
+      OTFlowRender.indicator(ctx, points.slice(lo, hi + 1), p, (i) => xOf(i + lo), plotW(), bw, p.key);
+    } else paintSub(p, lo, hi, mono);
+  }
   // crosshair
   const hv = S.hover;
   if (hv && hv.x < plotW() && hv.y < H - TIME_H) {
@@ -1650,6 +1966,28 @@ function paint() {
   }
   if (S.pickReplay && hv) { line(Math.round(hv.x) + 0.5, 0, Math.round(hv.x) + 0.5, H - TIME_H, '#3b82f6', 2); }
   paintLegend(b, d, mono);
+  if (showFootprint) {
+    const info = flow?.coverage;
+    const message = !info?.start ? 'Waiting for executed trades' : info.gaps.length
+      ? `Execution gaps: ${info.gaps.length}` : `Executions since ${new Date(info.start).toISOString().slice(0, 19)}Z · open candle partial`;
+    ctx.fillStyle = '#c4a675'; ctx.font = '11px ' + mono;
+    ctx.fillText(message, 10, main.h - 10, plotW() - 20);
+  }
+}
+function flowPoints(bars, { chart, coverage }) {
+  const step = tfSec() * 1000;
+  const points = bars.map((bar) => {
+    const timestamp = bar.t * 1000, end = timestamp + step;
+    const exchange = S.flow.quote ? bar.quoteDelta : bar.delta;
+    if (exchange) return { timestamp, delta: exchange.delta, complete: true };
+    const cell = chart.get(timestamp);
+    const value = S.flow.quote ? cell?.quote : cell;
+    const complete = timestamp >= coverage.start && end <= coverage.end
+      && !coverage.gaps.some((gap) => gap.start < end && gap.end >= timestamp);
+    return { timestamp, delta: value?.delta ?? (complete ? 0 : null), complete };
+  });
+  const anchor = S.flow.reset === 'anchor' ? Date.parse(S.flow.anchor) : -Infinity;
+  return OTFootprint.cumulativeDelta(points, { anchor: Number.isNaN(anchor) ? Infinity : anchor, daily: S.flow.reset === 'day' });
 }
 function niceStep(raw) { const p = Math.pow(10, Math.floor(Math.log10(raw))), n = raw / p; return (n < 1.5 ? 1 : n < 3 ? 2 : n < 7 ? 5 : 10) * p; }
 function paintLegend(b, d, mono) {
@@ -1839,7 +2177,7 @@ cv.addEventListener('pointerdown', (e) => {
 });
 cv.addEventListener('pointermove', (e) => {
   if (pointers.has(e.pointerId)) pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
-  if (pinch && pointers.size === 2) { const [a, b] = [...pointers.values()]; S.view.barW = Math.max(2, Math.min(40, pinch.barW * Math.hypot(a.x - b.x, a.y - b.y) / pinch.d)); draw(); return; }
+  if (pinch && pointers.size === 2) { const [a, b] = [...pointers.values()]; S.view.barW = Math.max(2, Math.min(180, pinch.barW * Math.hypot(a.x - b.x, a.y - b.y) / pinch.d)); draw(); return; }
   const P = chartPoint(e); S.hover = { x: P.x, y: P.y };
   if (drag) {
     if (drag.kind === 'pan') S.view.offset = Math.max(-40, Math.min(bars().length - 10, drag.off0 + (e.clientX - drag.x0) / S.view.barW));
@@ -1874,7 +2212,7 @@ function endPointer(e) {
 cv.addEventListener('pointerup', endPointer); cv.addEventListener('pointercancel', endPointer);
 cv.addEventListener('pointerleave', () => { if (!drag) { S.hover = null; draw(); } });
 cv.addEventListener('wheel', (e) => { e.preventDefault();
-  if (e.ctrlKey || Math.abs(e.deltaY) >= Math.abs(e.deltaX)) S.view.barW = Math.max(2, Math.min(40, S.view.barW * (e.deltaY > 0 ? 0.9 : 1.1)));
+  if (e.ctrlKey || Math.abs(e.deltaY) >= Math.abs(e.deltaX)) S.view.barW = Math.max(2, Math.min(180, S.view.barW * (e.deltaY > 0 ? 0.9 : 1.1)));
   else S.view.offset = Math.max(-40, Math.min(bars().length - 10, S.view.offset - e.deltaX / S.view.barW));
   draw(); }, { passive: false });
 cv.addEventListener('dblclick', () => { S.view.offset = 0; S.view.barW = 8; draw(); });
@@ -2084,7 +2422,7 @@ S.be.subscribe((p) => {
   if (mine && mine.replay !== S.replay.state) loadReplay();
   // move the live candle at once; the next candle reload brings indicators up to date
   const b = bars();
-  if (mine && b.length && S.replay.state === 'off') {
+  if (!live && mine && b.length && S.replay.state === 'off') {
     const t = Math.floor(p.t / 1000 / tfSec()) * tfSec(), last = b[b.length - 1];
     if (last.t === t) { last.c = mine.last; if (mine.last > last.h) last.h = mine.last; if (mine.last < last.l) last.l = mine.last; }
   }

@@ -179,6 +179,10 @@ footer{background:var(--panel);border-top:1px solid var(--border);display:flex;f
     <div class="menu ind-menu" id="indMenu"></div>
   </div>
   <button class="hbtn" id="replayBtn" title="Bar replay">⟲ Replay</button>
+  <div class="sym" id="flowControls" hidden>
+    <button class="hbtn" id="flowBtn" type="button">Order flow ▾</button>
+    <div class="menu ind-menu" id="flowMenu"></div>
+  </div>
   <div class="spacer"></div>
   <a class="follow" href="https://x.com/intent/follow?screen_name=RitOnchain" target="_blank" rel="noopener" title="OpenTick is built by @RitOnchain. Follow on X for more open-source tools like this"><i class="pfp"></i>Follow @RitOnchain <svg viewBox="0 0 24 24"><path d="M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231zm-1.161 17.52h1.833L7.084 4.126H5.117z"/></svg></a>
   <span class="mode" id="mode">CONNECTING</span>
@@ -283,6 +287,12 @@ const S = {
   view: { barW: 8, offset: 0 }, tool: 'cursor', magnet: store.get('magnet', false), drawings: store.get('drawings', {}),
   selected: null, draft: null, hover: null, side: 'LONG', kind: 'MARKET', pickReplay: false, measure: null,
 };
+const FLOW_DEFAULT = { mode: 'candle', ticks: 0, quote: false, compact: true, labels: true,
+  body: false, poc: true, delta: false, cvd: false, reset: 'history', anchor: '',
+  buy: '#16c784', sell: '#ea3943', positive: '#16c784', negative: '#ea3943', neutral: '#5878ac' };
+S.flow = { ...FLOW_DEFAULT, ...store.get('flow', {}) };
+if (!['candle', 'bidask', 'delta', 'volume'].includes(S.flow.mode)) S.flow.mode = 'candle';
+if (!Number.isSafeInteger(S.flow.ticks) || S.flow.ticks < 0 || S.flow.ticks > 100000000) S.flow.ticks = 0;
 for (const k of Object.keys(IND_DEFAULT)) S.ind[k] = Object.assign({}, IND_DEFAULT[k], S.ind[k] || {});
 
 // ---------- formatting ----------
@@ -311,6 +321,8 @@ function toast(title, body, cls = '') {
 // ---------- backend ----------
 S.be = await OT.connect();
 const live = S.be.source === 'binance';
+const flowSupported = typeof S.be.getFootprint === 'function';
+$('flowControls').hidden = !flowSupported;
 $('mode').textContent = S.be.kind === 'server' ? (S.be.server === 'dev' ? 'LIVE · DEV SERVER' : 'LIVE · NATIVE SERVER') : live ? 'LIVE · BINANCE DATA' : 'DEMO · SIMULATED DATA';
 $('mode').classList.toggle('live', S.be.kind === 'server' || live);
 $('mode').title = S.be.kind === 'server' ? 'Connected to the OpenTick binary'
@@ -350,6 +362,37 @@ function selectSymbol(id) {
   S.symbol = id; store.set('symbol', id); S.view.offset = 0; S.selected = null; S.data = null;
   $('symMenu').classList.remove('open'); syncHeader(); renderQuotes(); loadCandles(); loadDom(); loadReplay(); loadAlerts(); renderWatch(); renderTicket();
 }
+const flowOn = () => flowSupported && S.replay.state === 'off';
+function flowSettings() {
+  const modes = [['candle', 'Candlestick'], ['bidask', 'Footprint sell × buy'], ['delta', 'Footprint delta'], ['volume', 'Footprint volume']];
+  const select = (key, options) => `<select data-flow="${key}">${options.map(([v, label]) =>
+    `<option value="${v}" ${v === S.flow[key] ? 'selected' : ''}>${label}</option>`).join('')}</select>`;
+  const check = (key, text) => `<label><input type="checkbox" data-flow="${key}" ${S.flow[key] ? 'checked' : ''}>${text}</label>`;
+  $('flowMenu').innerHTML = `<label>Chart ${select('mode', modes)}</label>
+    <label>Ticks/row (0 automatic) <input type="number" min="0" max="100000000" value="${S.flow.ticks}" data-flow="ticks"></label>
+    ${check('quote', 'Quote volume')}${check('compact', 'Compact numbers')}${check('labels', 'Cell values')}
+    ${check('body', 'Candle bodies')}${check('poc', 'Point of control')}${check('delta', 'Volume delta histogram')}
+    ${check('cvd', 'Cumulative volume delta')}
+    <label>CVD reset ${select('reset', [['history', 'Available history'], ['day', 'Daily UTC'], ['anchor', 'Date (UTC)']])}</label>
+    <label>Anchor <input type="date" data-flow="anchor" value="${esc(S.flow.anchor)}"></label>
+    ${[['buy', 'Buy'], ['sell', 'Sell'], ['positive', 'Positive delta'], ['negative', 'Negative delta'], ['neutral', 'Neutral']].map(([k, label]) =>
+      `<label>${label} <input type="color" data-flow="${k}" value="${esc(S.flow[k])}"></label>`).join('')}`;
+}
+$('flowBtn').onclick = (event) => {
+  event.stopPropagation();
+  flowSettings();
+  $('flowMenu').classList.toggle('open');
+};
+$('flowMenu').onclick = (event) => event.stopPropagation();
+document.addEventListener('click', () => $('flowMenu').classList.remove('open'));
+$('flowMenu').onchange = (event) => {
+  const input = event.target, key = input.dataset.flow;
+  if (!key || !input.validity.valid) return;
+  S.flow[key] = input.type === 'checkbox' ? input.checked : input.type === 'number' ? input.valueAsNumber : input.value;
+  if (key === 'mode' && S.flow.mode !== 'candle') S.view.barW = Math.max(S.view.barW, 86);
+  store.set('flow', S.flow);
+  draw();
+};
 function renderQuotes() {
   const q = S.quotes[S.symbol] || {}, d = decimals(inst().tick);
   $('symLast').textContent = fp(q.last, d);
@@ -387,15 +430,15 @@ const saveDrawings = () => store.set('drawings', S.drawings);
 // ---------- data loading ----------
 let candleSeq = 0;
 async function loadCandles() {
-  const my = ++candleSeq, I = S.ind;
+  const my = ++candleSeq, I = S.ind, backend = S.be;
   try {
     const d = await S.be.candles({ symbol: S.symbol, tf: S.tf, limit: 1500, sma: I.sma.p, ema: I.ema.p, bb: I.bb.p, bbk: I.bb.k, rsi: I.rsi.p, atr: I.atr.p, stochk: I.stoch.p, stochd: I.stoch.d });
-    if (my !== candleSeq) return;
+    if (my !== candleSeq || backend !== S.be) return;
     S.data = d;
     S.maps = {};
     for (const k of ['sma', 'ema', 'bbUpper', 'bbMiddle', 'bbLower', 'vwap', 'rsi', 'macd', 'macdSignal', 'macdHist', 'atr', 'stochK', 'stochD']) S.maps[k] = new Map((d[k] || []).map((p) => [p.t, p.v]));
     draw();
-  } catch (e) { toast('Could not load candles', e.message, 'err'); }
+  } catch (e) { if (my === candleSeq && backend === S.be) toast('Could not load candles', e.message, 'err'); }
 }
 async function loadDom() { try { S.dom = await S.be.dom(S.symbol, 14); renderDom(); } catch (_) { /* next poll retries */ } }
 async function loadAccount() { try { S.account = await S.be.account(); renderAccount(); draw(); } catch (_) { /* next poll retries */ } }
@@ -416,7 +459,9 @@ const bars = () => (S.data ? S.data.candles : []);
 const tfSec = () => OT.TF_SECS[S.tf];
 function panes() {
   const subs = ['rsi', 'macd', 'stoch', 'atr'].filter((k) => S.ind[k].on);
-  const avail = H - TIME_H, subH = Math.min(SUB_H, Math.floor(avail * 0.18));
+  if (flowOn()) for (const k of ['delta', 'cvd']) if (S.flow[k]) subs.push(k);
+  const avail = H - TIME_H, subH = Math.max(1, Math.min(SUB_H, Math.floor(avail * 0.18),
+    Math.floor((avail - 120) / Math.max(1, subs.length))));
   const mainH = Math.max(120, avail - subs.length * subH);
   const out = [{ key: 'main', y: 0, h: mainH }];
   subs.forEach((k, i) => out.push({ key: k, y: mainH + i * subH, h: subH }));
@@ -474,6 +519,11 @@ function paint() {
   if (!isFinite(ph)) { ph = 1; pl = 0; }
   const pad = (ph - pl) * 0.06 || ph * 0.01 || 1;
   yScale = { hi: ph + pad, lo: pl - pad, top: main.y, h: main.h };
+  const showFootprint = flowOn() && S.flow.mode !== 'candle';
+  const showFlow = showFootprint || (flowOn() && (S.flow.delta || S.flow.cvd));
+  const tick = inst().tick || 0.01;
+  const ticks = S.flow.ticks || Math.max(1, Math.min(100000000, Math.ceil(niceStep((yScale.hi - yScale.lo) / 34) / tick)));
+  const flow = showFlow && S.data.tf === S.tf ? S.be.getFootprint(S.symbol, S.tf, ticks) : null;
   // watermark
   ctx.fillStyle = '#ffffff07'; ctx.font = `700 ${Math.min(72, W / 9)}px system-ui`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
   ctx.fillText(inst().symbol, plotW() / 2, main.y + main.h / 2); ctx.textAlign = 'left';
@@ -507,9 +557,13 @@ function paint() {
   // candles
   for (let i = lo; i <= hi; i++) {
     const c = b[i], x = Math.round(xOf(i)), up = c.c >= c.o, col = up ? '#16c784' : '#ea3943';
+    const footprint = showFootprint && flow?.chart.get(c.t * 1000);
+    if (footprint) OTFlowRender.footprint(ctx, footprint, x, S.view.barW, yOf, flow.chart.bucket.width, { ...S.flow, plotHeight: main.h });
+    if (showFootprint && !S.flow.body) continue;
+    const bodyWidth = showFootprint ? Math.min(4, bw) : bw;
     ctx.fillStyle = col; ctx.fillRect(x, yOf(c.h), 1, Math.max(1, yOf(c.l) - yOf(c.h)));
     const top = yOf(Math.max(c.o, c.c)), bot = yOf(Math.min(c.o, c.c));
-    ctx.fillRect(Math.round(x - bw / 2) + (bw < 2 ? 0 : 0), top, Math.max(1, Math.round(bw)), Math.max(1, bot - top));
+    ctx.fillRect(Math.round(x - bodyWidth / 2), top, Math.max(1, Math.round(bodyWidth)), Math.max(1, bot - top));
   }
   // overlays
   const series = (key, color, w = 1.4, dash = null) => {
@@ -541,7 +595,13 @@ function paint() {
     axisTag(ly, fp(lastP, d), col, lastC.c >= lastC.o ? '#04140d' : '#fff');
   }
   // sub panes
-  for (const p of P.slice(1)) paintSub(p, lo, hi, mono);
+  const points = flow && (S.flow.delta || S.flow.cvd) ? flowPoints(b, flow) : [];
+  for (const p of P.slice(1)) {
+    if (p.key === 'delta' || p.key === 'cvd') {
+      line(0, p.y + 0.5, W, p.y + 0.5, '#222836');
+      OTFlowRender.indicator(ctx, points.slice(lo, hi + 1), p, (i) => xOf(i + lo), plotW(), bw, p.key);
+    } else paintSub(p, lo, hi, mono);
+  }
   // crosshair
   const hv = S.hover;
   if (hv && hv.x < plotW() && hv.y < H - TIME_H) {
@@ -554,6 +614,28 @@ function paint() {
   }
   if (S.pickReplay && hv) { line(Math.round(hv.x) + 0.5, 0, Math.round(hv.x) + 0.5, H - TIME_H, '#3b82f6', 2); }
   paintLegend(b, d, mono);
+  if (showFootprint) {
+    const info = flow?.coverage;
+    const message = !info?.start ? 'Waiting for executed trades' : info.gaps.length
+      ? `Execution gaps: ${info.gaps.length}` : `Executions since ${new Date(info.start).toISOString().slice(0, 19)}Z · open candle partial`;
+    ctx.fillStyle = '#c4a675'; ctx.font = '11px ' + mono;
+    ctx.fillText(message, 10, main.h - 10, plotW() - 20);
+  }
+}
+function flowPoints(bars, { chart, coverage }) {
+  const step = tfSec() * 1000;
+  const points = bars.map((bar) => {
+    const timestamp = bar.t * 1000, end = timestamp + step;
+    const exchange = S.flow.quote ? bar.quoteDelta : bar.delta;
+    if (exchange) return { timestamp, delta: exchange.delta, complete: true };
+    const cell = chart.get(timestamp);
+    const value = S.flow.quote ? cell?.quote : cell;
+    const complete = timestamp >= coverage.start && end <= coverage.end
+      && !coverage.gaps.some((gap) => gap.start < end && gap.end >= timestamp);
+    return { timestamp, delta: value?.delta ?? (complete ? 0 : null), complete };
+  });
+  const anchor = S.flow.reset === 'anchor' ? Date.parse(S.flow.anchor) : -Infinity;
+  return OTFootprint.cumulativeDelta(points, { anchor: Number.isNaN(anchor) ? Infinity : anchor, daily: S.flow.reset === 'day' });
 }
 function niceStep(raw) { const p = Math.pow(10, Math.floor(Math.log10(raw))), n = raw / p; return (n < 1.5 ? 1 : n < 3 ? 2 : n < 7 ? 5 : 10) * p; }
 function paintLegend(b, d, mono) {
@@ -743,7 +825,7 @@ cv.addEventListener('pointerdown', (e) => {
 });
 cv.addEventListener('pointermove', (e) => {
   if (pointers.has(e.pointerId)) pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
-  if (pinch && pointers.size === 2) { const [a, b] = [...pointers.values()]; S.view.barW = Math.max(2, Math.min(40, pinch.barW * Math.hypot(a.x - b.x, a.y - b.y) / pinch.d)); draw(); return; }
+  if (pinch && pointers.size === 2) { const [a, b] = [...pointers.values()]; S.view.barW = Math.max(2, Math.min(180, pinch.barW * Math.hypot(a.x - b.x, a.y - b.y) / pinch.d)); draw(); return; }
   const P = chartPoint(e); S.hover = { x: P.x, y: P.y };
   if (drag) {
     if (drag.kind === 'pan') S.view.offset = Math.max(-40, Math.min(bars().length - 10, drag.off0 + (e.clientX - drag.x0) / S.view.barW));
@@ -778,7 +860,7 @@ function endPointer(e) {
 cv.addEventListener('pointerup', endPointer); cv.addEventListener('pointercancel', endPointer);
 cv.addEventListener('pointerleave', () => { if (!drag) { S.hover = null; draw(); } });
 cv.addEventListener('wheel', (e) => { e.preventDefault();
-  if (e.ctrlKey || Math.abs(e.deltaY) >= Math.abs(e.deltaX)) S.view.barW = Math.max(2, Math.min(40, S.view.barW * (e.deltaY > 0 ? 0.9 : 1.1)));
+  if (e.ctrlKey || Math.abs(e.deltaY) >= Math.abs(e.deltaX)) S.view.barW = Math.max(2, Math.min(180, S.view.barW * (e.deltaY > 0 ? 0.9 : 1.1)));
   else S.view.offset = Math.max(-40, Math.min(bars().length - 10, S.view.offset - e.deltaX / S.view.barW));
   draw(); }, { passive: false });
 cv.addEventListener('dblclick', () => { S.view.offset = 0; S.view.barW = 8; draw(); });
@@ -988,7 +1070,7 @@ S.be.subscribe((p) => {
   if (mine && mine.replay !== S.replay.state) loadReplay();
   // move the live candle at once; the next candle reload brings indicators up to date
   const b = bars();
-  if (mine && b.length && S.replay.state === 'off') {
+  if (!live && mine && b.length && S.replay.state === 'off') {
     const t = Math.floor(p.t / 1000 / tfSec()) * tfSec(), last = b[b.length - 1];
     if (last.t === t) { last.c = mine.last; if (mine.last > last.h) last.h = mine.last; if (mine.last < last.l) last.l = mine.last; }
   }
