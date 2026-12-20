@@ -114,6 +114,19 @@ try {
   await page.waitForFunction(() => document.querySelector('#priceAuto').getAttribute('aria-pressed') === 'false');
   await page.locator('#priceAuto').click();
   await page.waitForFunction(() => document.querySelector('#priceAuto').getAttribute('aria-pressed') === 'true');
+  const marketPanel = page.locator('#marketPanel');
+  const initialWidth = (await marketPanel.boundingBox()).width;
+  const separator = await page.locator('#marketSplit').boundingBox();
+  const splitX = separator.x + separator.width / 2, splitY = separator.y + separator.height / 2;
+  await page.mouse.move(splitX, splitY);
+  await page.mouse.down();
+  await page.mouse.move(splitX - 100, splitY, { steps: 4 });
+  await page.mouse.up();
+  assert.ok((await marketPanel.boundingBox()).width >= initialWidth + 95);
+  const accountPanel = page.locator('#accountPanel');
+  const initialHeight = (await accountPanel.boundingBox()).height;
+  await page.locator('#accountSplit').press('ArrowUp');
+  assert.ok((await accountPanel.boundingBox()).height >= initialHeight + 11);
   await page.locator('#sideTabs [data-p="domPane"]').click();
   await page.waitForFunction(() => document.querySelector('#dom').textContent.includes('Spread'));
   await page.locator('#tapeTab').click();
@@ -139,6 +152,8 @@ try {
   assert.equal(await page.locator('#tapeRawLabel').isVisible(), false);
   await page.locator('#marketMode').selectOption('binance-spot');
   await page.waitForFunction(() => document.querySelector('#mode').textContent === 'LIVE · BINANCE SPOT');
+  assert.ok((await marketPanel.boundingBox()).width >= initialWidth + 95);
+  assert.ok((await accountPanel.boundingBox()).height >= initialHeight + 11);
   await page.locator('#flowBtn').click();
   assert.equal(await chartMode.inputValue(), 'volume');
   assert.equal(await page.locator('[data-flow="heat"]').isChecked(), true);

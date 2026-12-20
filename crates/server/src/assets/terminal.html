@@ -13,7 +13,7 @@
 *{box-sizing:border-box;margin:0;padding:0}
 [hidden]{display:none!important}
 html,body{height:100%}
-body{background:var(--bg);color:var(--text);font:12px/1.4 Inter,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;overflow:hidden;display:grid;grid-template-rows:42px minmax(0,1fr) clamp(120px,28vh,230px);height:100dvh}
+body{background:var(--bg);color:var(--text);font:12px/1.4 Inter,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;overflow:hidden;display:grid;grid-template-rows:42px minmax(0,1fr) var(--account-height,clamp(120px,28vh,230px));height:100dvh}
 button,input,select{font:inherit;color:inherit}
 button{background:none;border:0;cursor:pointer}
 .mono{font-family:var(--mono)}
@@ -56,7 +56,7 @@ header::-webkit-scrollbar{display:none}
 .tape-grid.large{background:#eab66020}
 .swatch{width:10px;height:10px;border-radius:2px;display:inline-block}
 /* main */
-main{display:grid;grid-template-columns:44px minmax(0,1fr) 300px;min-height:0}
+main{display:grid;grid-template-columns:44px minmax(0,1fr) var(--side-width,300px);min-height:0}
 .rail{background:var(--panel);border-right:1px solid var(--border);display:flex;flex-direction:column;align-items:center;gap:2px;padding:6px 0;overflow-y:auto;scrollbar-width:none}
 .rail button{width:34px;height:32px;border-radius:6px;color:var(--muted);display:grid;place-items:center}
 .rail button:hover{background:var(--panel2);color:var(--text)}
@@ -79,7 +79,14 @@ main{display:grid;grid-template-columns:44px minmax(0,1fr) 300px;min-height:0}
 .hint{position:absolute;top:10px;left:50%;transform:translateX(-50%);background:#3b82f6;color:#fff;padding:5px 10px;border-radius:6px;font-weight:600;display:none;z-index:6}
 .hint.open{display:block}
 /* side panel */
-.side{background:var(--panel);border-left:1px solid var(--border);display:flex;flex-direction:column;min-height:0}
+.side{position:relative;background:var(--panel);border-left:1px solid var(--border);display:flex;flex-direction:column;min-width:0;min-height:0}
+.panel-split{position:absolute;z-index:10;touch-action:none;user-select:none;outline:none}
+.panel-split::after{content:"";position:absolute;background:var(--muted);border-radius:2px;pointer-events:none}
+.panel-split:hover,.panel-split:focus-visible,.panel-split.dragging{background:#3b82f665}
+.panel-split[aria-orientation="vertical"]{inset:0 auto 0 -5px;width:9px;cursor:col-resize}
+.panel-split[aria-orientation="vertical"]::after{width:2px;height:24px;left:3px;top:calc(50% - 12px)}
+.panel-split[aria-orientation="horizontal"]{inset:-5px 0 auto;height:9px;cursor:row-resize}
+.panel-split[aria-orientation="horizontal"]::after{height:2px;width:24px;top:3px;left:calc(50% - 12px)}
 .tabs{display:flex;border-bottom:1px solid var(--border);flex:none}
 .tabs button{flex:1;padding:9px 4px;color:var(--muted);font-weight:600;font-size:11px;letter-spacing:.5px;text-transform:uppercase;border-bottom:2px solid transparent}
 .tabs button.on{color:var(--text);border-color:var(--accent)}
@@ -117,18 +124,19 @@ main{display:grid;grid-template-columns:44px minmax(0,1fr) 300px;min-height:0}
 .msg.ok{display:block;background:#16c7841c;color:var(--up);border:1px solid #16c78440}
 .msg.err{display:block;background:#ea39431c;color:#ff8a92;border:1px solid #ea394340}
 .dom{padding:8px 10px;font-family:var(--mono);font-size:11.5px}
-.dom .r{position:relative;display:grid;grid-template-columns:1fr 1fr 1fr;padding:2px 4px}
-.dom .r span{position:relative;z-index:1}
-.dom .r span:nth-child(2),.dom .r span:nth-child(3){text-align:right}
+.dom .r,.dom .hdr{display:grid;grid-template-columns:minmax(0,1.25fr) repeat(2,minmax(0,1fr));gap:8px}
+.dom .r{position:relative;padding:2px 4px}
+.dom .r span{position:relative;z-index:1;text-align:right;overflow:hidden;text-overflow:ellipsis}
+.dom .r span:first-of-type{text-align:left}
 .dom .bar{position:absolute;top:1px;bottom:1px;right:0;z-index:0;border-radius:2px}
 .dom .mid{display:flex;justify-content:space-between;padding:6px 4px;margin:4px 0;border-top:1px solid var(--border);border-bottom:1px solid var(--border);font-weight:700}
-.dom .hdr{display:grid;grid-template-columns:1fr 1fr 1fr;color:var(--muted);font-family:Inter,system-ui,sans-serif;font-size:10px;padding:0 4px 4px;text-transform:uppercase;letter-spacing:.5px}
+.dom .hdr{color:var(--muted);font-family:Inter,system-ui,sans-serif;font-size:10px;padding:0 4px 4px;text-transform:uppercase;letter-spacing:.5px}
 .dom .hdr span:not(:first-child){text-align:right}
 .watch .r{display:grid;grid-template-columns:1fr auto auto;gap:10px;padding:8px 12px;border-bottom:1px solid var(--border);cursor:pointer;align-items:center}
 .watch .r:hover,.watch .r.on{background:#ffffff08}
 .watch b{color:#fff}
 /* bottom */
-footer{background:var(--panel);border-top:1px solid var(--border);display:flex;flex-direction:column;min-height:0}
+footer{position:relative;background:var(--panel);border-top:1px solid var(--border);display:flex;flex-direction:column;min-height:0}
 .ftop{display:flex;align-items:center;border-bottom:1px solid var(--border);flex:none;overflow-x:auto;scrollbar-width:none}
 .ftop .tabs{border:0}
 .ftop .tabs button{flex:none;padding:9px 12px}
@@ -166,9 +174,10 @@ footer{background:var(--panel);border-top:1px solid var(--border);display:flex;f
 .gh:hover{color:#fff}
 .gh svg{width:17px;height:17px;fill:currentColor}
 @media (max-width:900px){
-  body{grid-template-rows:42px minmax(0,1fr) auto}
+  body{grid-template-rows:42px minmax(0,1fr) var(--account-height,auto)}
   main{grid-template-columns:40px minmax(0,1fr);grid-template-rows:minmax(0,1fr) auto}
   .side{grid-column:1/-1;border-left:0;border-top:1px solid var(--border);max-height:46dvh}
+  .panel-split[aria-orientation="vertical"]{display:none}
   .rail button{width:30px}
   footer{max-height:34dvh}
   .acct{display:none}
@@ -224,7 +233,8 @@ footer{background:var(--panel);border-top:1px solid var(--border);display:flex;f
       <button id="rpExit" title="Exit replay">✕</button>
     </div>
   </section>
-  <aside class="side">
+  <aside class="side" id="marketPanel">
+    <div class="panel-split" id="marketSplit" role="separator" tabindex="0" aria-label="Market panel width" aria-orientation="vertical" aria-controls="marketPanel" title="Drag to resize the market panel. Double-click to reset."></div>
     <div class="tabs" id="sideTabs">
       <button data-p="ticket" class="on">Order</button><button data-p="domPane">Depth</button><button data-p="watch">Watchlist</button>
       <button id="tapeTab" data-p="tapePane" hidden>Tape</button>
@@ -290,7 +300,8 @@ footer{background:var(--panel);border-top:1px solid var(--border);display:flex;f
     <div class="pane watch" id="watch"></div>
   </aside>
 </main>
-<footer>
+<footer id="accountPanel">
+  <div class="panel-split" id="accountSplit" role="separator" tabindex="0" aria-label="Account panel height" aria-orientation="horizontal" aria-controls="accountPanel" title="Drag to resize the account panel. Double-click to reset."></div>
   <div class="ftop">
     <div class="tabs" id="botTabs">
       <button data-p="bPos" class="on">Positions <span id="nPos"></span></button><button data-p="bOrd">Orders <span id="nOrd"></span></button><button data-p="bHist">History</button><button data-p="bFills">Fills</button><button data-p="bAlerts">Alerts <span id="nAl"></span></button>
@@ -2276,6 +2287,54 @@ const store = {
   get(k, d) { try { const v = localStorage.getItem('opentick.' + k); return v ? JSON.parse(v) : d; } catch (_) { return d; } },
   set(k, v) { try { localStorage.setItem('opentick.' + k, JSON.stringify(v)); } catch (_) { /* storage may be off */ } },
 };
+function setupPanelResize(handleId, panelId, property, preference, vertical, limits) {
+  const handle = $(handleId), panel = $(panelId);
+  const axis = vertical ? 'clientX' : 'clientY', dimension = vertical ? 'width' : 'height';
+  const size = () => panel.getBoundingClientRect()[dimension];
+  let saved = store.get(preference, null), drag = null;
+  function apply(value) {
+    const [min, max] = limits();
+    const current = Math.max(min, Math.min(max, Math.round(value ?? size())));
+    if (value == null) document.body.style.removeProperty(property);
+    else document.body.style.setProperty(property, current + 'px');
+    handle.setAttribute('aria-valuemin', min);
+    handle.setAttribute('aria-valuemax', max);
+    handle.setAttribute('aria-valuenow', current);
+  }
+  function save(value) { saved = value; apply(saved); store.set(preference, saved); }
+  handle.onpointerdown = (event) => {
+    if (event.button !== 0 || drag) return;
+    drag = { id: event.pointerId, position: event[axis], size: size() };
+    handle.setPointerCapture(drag.id);
+    handle.classList.add('dragging');
+  };
+  handle.onpointermove = (event) => {
+    if (drag?.id === event.pointerId) apply(drag.size + drag.position - event[axis]);
+  };
+  handle.onlostpointercapture = () => {
+    if (!drag) return;
+    drag = null;
+    handle.classList.remove('dragging');
+    save(Math.round(size()));
+  };
+  handle.ondblclick = () => save(null);
+  handle.onkeydown = (event) => {
+    const grow = vertical ? 'ArrowLeft' : 'ArrowUp', shrink = vertical ? 'ArrowRight' : 'ArrowDown';
+    if (![grow, shrink, 'Home', 'End', 'Enter'].includes(event.key)) return;
+    event.preventDefault();
+    const [min, max] = limits(), step = event.shiftKey ? 40 : 12;
+    if (event.key === 'Enter') save(null);
+    else if (event.key === 'Home') save(min);
+    else if (event.key === 'End') save(max);
+    else save(size() + (event.key === grow ? step : -step));
+  };
+  window.addEventListener('resize', () => apply(saved));
+  apply(Number.isFinite(saved) ? saved : null);
+}
+setupPanelResize('marketSplit', 'marketPanel', '--side-width', 'panels.marketWidth', true,
+  () => [250, Math.max(250, Math.min(680, innerWidth - 364))]);
+setupPanelResize('accountSplit', 'accountPanel', '--account-height', 'panels.accountHeight', false,
+  () => [85, Math.max(85, Math.floor(innerHeight * (innerWidth <= 900 ? 0.34 : 0.59)))]);
 const TFS = ['1m', '5m', '15m', '30m', '1h', '4h', '1d', '1w'];
 const IND_DEFAULT = {
   sma: { on: true, p: 20, color: '#f0b90b', name: 'SMA' }, ema: { on: false, p: 50, color: '#3b82f6', name: 'EMA' },
