@@ -45,12 +45,58 @@ header::-webkit-scrollbar{display:none}
 .ind-menu{min-width:270px;padding:8px}
 .ind-menu label{display:flex;align-items:center;gap:8px;padding:5px 4px;cursor:pointer}
 .ind-menu input[type=number]{width:52px;background:var(--bg);border:1px solid var(--border);border-radius:4px;padding:2px 4px;margin-left:auto}
-#flowMenu{max-height:calc(100dvh - 70px);overflow:auto}
+.flow-panel{width:min(404px,calc(100vw - 12px));max-height:min(620px,calc(100dvh - 64px));padding:0;border-radius:12px;background:#141923;border-color:#303a49;box-shadow:0 18px 48px #0009;overflow:hidden;color-scheme:dark}
+.flow-panel.open{display:flex;flex-direction:column}
+#flowBtn[aria-expanded="true"]{color:#8fe5c5;background:#1b332f}
+.flow-panel-head{display:flex;align-items:center;justify-content:space-between;padding:13px 14px 11px;background:linear-gradient(110deg,#1a2930,#191f2a 72%)}
+.flow-panel-head h2{margin:0;font-size:15px;font-weight:650;letter-spacing:.01em;color:#edf4fa}
+.flow-close{display:grid;place-items:center;width:28px;height:28px;border-radius:6px;color:#a4b0c2;font-size:19px}
+.flow-close:hover{background:#34404d;color:#fff}
+.flow-tabs{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:3px;padding:4px 10px 0;border-bottom:1px solid #2b3442;background:#191f2a}
+.flow-tabs button{padding:8px 2px;border-bottom:2px solid transparent;color:#aab6c8;font-size:11.5px;white-space:nowrap}
+.flow-tabs button:hover{color:#edf4fa;background:#ffffff08}
+.flow-tabs button[aria-selected="true"]{border-color:#5bd6ab;color:#a3f1d3;font-weight:650}
+.flow-scroll{overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:#485366 transparent}
+.flow-page{display:grid;align-content:start;gap:10px;padding:12px}
+.flow-card{min-width:0;border:1px solid #2c3544;border-radius:8px;background:#191f29;padding:8px 10px}
+.flow-card h3,.flow-card legend,.flow-card summary{font-size:11px;font-weight:650;letter-spacing:.035em;color:#b4c1d3}
+.flow-card legend{padding:0 4px}
+.flow-card h3{margin:3px 0 5px}
+.flow-card summary{cursor:pointer;padding:3px 0}
+.flow-card[open] summary{margin-bottom:5px}
+.flow-modes{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
+.flow-mode{position:relative;min-width:0;cursor:pointer}
+.flow-mode input{position:absolute;width:1px;height:1px;opacity:0}
+.flow-mode-face{display:flex;align-items:center;gap:9px;min-height:34px;padding:5px 8px;border:1px solid #303949;border-radius:6px;background:#141a23;color:#b9c5d4;font-weight:550}
+.flow-mode:hover .flow-mode-face{background:#222e39}
+.flow-mode input:checked+.flow-mode-face{background:#19352f;border-color:#45977b;color:#c4f7e4}
+.flow-mode input:focus-visible+.flow-mode-face,.flow-panel :is(button,select,input,summary):focus-visible{outline:2px solid #74e0b7;outline-offset:2px}
+.flow-mini{flex:none;display:grid;grid-template-columns:repeat(3,3px);align-items:center;gap:2px;width:13px;height:16px}
+.flow-mini i{height:8px;border-radius:1px;background:#77baa8}
+.flow-mini i:nth-child(2){height:14px;background:#c7848d}
+.flow-mini i:nth-child(3){height:11px}
+.flow-mini[data-mode="bidask"] i{height:13px;background:repeating-linear-gradient(to bottom,#78bda7 0 3px,transparent 3px 5px)}
+.flow-mini[data-mode="bidask"] i:first-child{background:repeating-linear-gradient(to bottom,#c7848d 0 3px,transparent 3px 5px)}
+.flow-mini[data-mode="delta"] i{height:5px;align-self:start;margin-top:2px}
+.flow-mini[data-mode="delta"] i:nth-child(2){height:7px;transform:translateY(6px)}
+.flow-mini[data-mode="volume"] i{align-self:end;background:#82a6ce}
+.flow-row{display:flex;justify-content:space-between;align-items:center;gap:10px;min-height:32px;color:#d4dde9;font-size:11.5px}
+.flow-row+.flow-row{border-top:1px solid #ffffff0a}
+.flow-input{width:min(164px,53%);min-height:26px;padding:3px 6px;border-radius:5px;border:1px solid #344052;background:#101620;color:#e6edf5}
+.flow-input[type=number]{width:76px;text-align:right;font-family:var(--mono)}
+.flow-switch{appearance:none;position:relative;flex:none;width:29px;height:16px;border-radius:12px;border:1px solid #465368;background:#101620;cursor:pointer}
+.flow-switch::before{content:"";position:absolute;left:2px;top:2px;width:10px;height:10px;border-radius:50%;background:#9aabc1}
+.flow-switch:checked{background:#2e7863;border-color:#4ca789}
+.flow-switch:checked::before{left:15px;background:#f0fffb}
+.flow-input[type=color]{width:34px;height:23px;min-height:23px;padding:2px}
+.flow-action{justify-self:stretch;padding:8px 12px;border:1px solid #316d60;border-radius:7px;background:#1a3631;font-weight:650;color:#b7f1db}
+.flow-action:hover{background:#24483e}
+.flow-action:disabled{opacity:.65;cursor:wait}
 #marketMode{max-width:157px;background:var(--bg);border:1px solid var(--border);border-radius:5px;padding:4px}
 .tape-settings{display:grid;gap:6px;padding:8px}
 .tape-settings label{display:flex;justify-content:space-between;gap:6px}
 .tape-settings input[type=number]{width:82px}
-.tape-settings input,.tape-settings select,#flowMenu select,#flowMenu input[type=date]{background:var(--bg);border:1px solid var(--border);border-radius:4px}
+.tape-settings input,.tape-settings select{background:var(--bg);border:1px solid var(--border);border-radius:4px}
 .tape-grid{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:3px;padding:4px 6px;font-size:10px}
 .tape-grid span{text-align:right;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .tape-grid.large{background:#eab66020}
@@ -207,8 +253,8 @@ footer{position:relative;background:var(--panel);border-top:1px solid var(--bord
   </div>
   <button class="hbtn" id="replayBtn" title="Bar replay">⟲ Replay</button>
   <div class="sym" id="flowControls" hidden>
-    <button class="hbtn" id="flowBtn" type="button">Order flow ▾</button>
-    <div class="menu ind-menu" id="flowMenu"></div>
+    <button class="hbtn" id="flowBtn" type="button" aria-controls="flowMenu" aria-expanded="false" aria-haspopup="dialog">Order flow ▾</button>
+    <div class="menu flow-panel" id="flowMenu" role="dialog" aria-labelledby="flowTitle"></div>
   </div>
   <div class="spacer"></div>
   <a class="follow" href="https://x.com/intent/follow?screen_name=RitOnchain" target="_blank" rel="noopener" title="OpenTick is built by @RitOnchain. Follow on X for more open-source tools like this"><i class="pfp"></i>Follow @RitOnchain <svg viewBox="0 0 24 24"><path d="M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231zm-1.161 17.52h1.833L7.084 4.126H5.117z"/></svg></a>
@@ -2551,10 +2597,15 @@ function renderSymMenu() {
 }
 function toggleMenu(id, button) {
   const menu = $(id), wasOpen = menu.classList.contains('open');
-  for (const key of ['symMenu', 'indMenu', 'flowMenu']) $(key).classList.remove('open');
+  for (const key of ['symMenu', 'indMenu']) $(key).classList.remove('open');
+  closeFlowPanel();
   if (wasOpen) return;
   menu.classList.add('open');
-  const rect = $(button).getBoundingClientRect();
+  positionMenu(menu, $(button));
+  return true;
+}
+function positionMenu(menu, button) {
+  const rect = button.getBoundingClientRect();
   menu.style.left = Math.max(6, Math.min(rect.left, innerWidth - menu.offsetWidth - 6)) + 'px';
   menu.style.top = (rect.bottom + 6) + 'px';
 }
@@ -2583,39 +2634,86 @@ function selectSymbol(id) {
   if ($('futuresPane').classList.contains('on')) renderFutures();
 }
 const flowOn = () => flowSupported && S.replay.state === 'off';
+function selectFlowTab(tab, focus = true) {
+  for (const item of $('flowTabs').children) {
+    const active = item === tab;
+    item.setAttribute('aria-selected', String(active));
+    item.tabIndex = active ? 0 : -1;
+    $(item.getAttribute('aria-controls')).hidden = !active;
+  }
+  $('flowScroll').scrollTop = 0;
+  if (focus) tab.focus({ preventScroll: true });
+}
+function closeFlowPanel(restoreFocus = false) {
+  if (!$('flowMenu').classList.contains('open')) return;
+  $('flowMenu').classList.remove('open');
+  $('flowBtn').setAttribute('aria-expanded', 'false');
+  if (restoreFocus) $('flowBtn').focus();
+}
+function syncFlowFields() {
+  $('flowAnchor').hidden = S.flow.reset !== 'anchor';
+  $('flowDates').hidden = S.flow.profile !== 'fixed';
+}
 function flowSettings() {
-  const modes = [['candle', 'Candlestick'], ['bidask', 'Footprint sell × buy'], ['delta', 'Footprint delta'], ['volume', 'Footprint volume']];
-  const select = (key, options) => `<select data-flow="${key}">${options.map(([v, label]) =>
+  const modes = [['candle', 'Candlestick'], ['bidask', 'Sell × buy'], ['delta', 'Delta'], ['volume', 'Volume']];
+  const tabs = [['chart', 'Chart'], ['analytics', 'Analytics'], ['liquidity', 'Liquidity'], ['history', 'History']];
+  const select = (key, options) => `<select class="flow-input" data-flow="${key}">${options.map(([v, label]) =>
     `<option value="${v}" ${v === S.flow[key] ? 'selected' : ''}>${label}</option>`).join('')}</select>`;
-  const check = (key, text) => `<label><input type="checkbox" data-flow="${key}" ${S.flow[key] ? 'checked' : ''}>${text}</label>`;
-  const numeric = (key, label, min, max, step = 1) => `<label>${label} <input type="number" data-flow="${key}" min="${min}" max="${max}" step="${step}" value="${esc(S.flow[key])}"></label>`;
-  $('flowMenu').innerHTML = `<label>Chart ${select('mode', modes)}</label>
-    <label>Ticks/row (0 automatic) <input type="number" min="0" max="100000000" value="${S.flow.ticks}" data-flow="ticks"></label>
-    ${check('quote', 'Quote volume')}${check('compact', 'Compact numbers')}${check('labels', 'Cell values')}
-    ${numeric('labelWidth', 'Minimum label width (px)', 45, 180)}${numeric('labelHeight', 'Minimum row height (px)', 10, 50)}
-    ${check('body', 'Candle bodies')}${check('poc', 'Point of control')}${check('delta', 'Volume delta histogram')}
-    ${check('cvd', 'Cumulative volume delta')}
-    <label>CVD reset ${select('reset', [['history', 'Available history'], ['day', 'Daily UTC'], ['anchor', 'Date (UTC)']])}</label>
-    <label>Anchor <input type="date" data-flow="anchor" value="${esc(S.flow.anchor)}"></label>
-    <label>Volume profile ${select('profile', [['off', 'Off'], ['visible', 'Visible range'], ['session', 'Current UTC session'], ['fixed', 'Fixed UTC dates']])}</label>
-    ${numeric('valueArea', 'Value area %', 1, 100)}
-    <label>From <input type="date" data-flow="rangeStart" value="${esc(S.flow.rangeStart)}"></label>
-    <label>Through <input type="date" data-flow="rangeEnd" value="${esc(S.flow.rangeEnd)}"></label>
-    ${check('imbalance', 'Diagonal imbalances')}${check('stacks', 'Stacked imbalances')}${numeric('ratio', 'Imbalance ratio', 1, 100, 0.1)}
-    ${numeric('minimum', 'Minimum executed volume', 0, 1000000000, 'any')}${numeric('stack', 'Stack length', 2, 20)}
-    ${check('zero', 'Allow zero comparison')}
-    ${check('utc', 'UTC chart timestamps')}${check('viewportHistory', 'Load footprint history automatically')}
-    ${numeric('historyPages', 'History pages per load', 1, 3)}
-    ${check('heat', 'Resting liquidity heatmap')}
-    <label>Heatmap interval ${select('heatSeconds', [1, 2, 5, 10, 30, 60].map((n) => [n, `${n} s`]))}</label>
-    <label>Heatmap retention ${select('heatRetention', [60, 300, 900].map((n) => [n, `${n / 60} min`]))}</label>
-    ${numeric('heatTicks', 'Heatmap ticks/row', 1, 100000000)}
-    ${numeric('heatMin', 'Minimum resting quantity', 0, 1000000000, 'any')}
-    ${numeric('heatOpacity', 'Heatmap intensity %', 5, 100)}
-    <label>Heatmap palette ${select('heatPalette', [['cool', 'Teal / violet'], ['warm', 'Gold / red']])}</label>
-    ${[['buy', 'Buy'], ['sell', 'Sell'], ['positive', 'Positive delta'], ['negative', 'Negative delta'], ['neutral', 'Neutral']].map(([k, label]) =>
-      `<label>${label} <input type="color" data-flow="${k}" value="${esc(S.flow[k])}"></label>`).join('')}
-    <label><button type="button" id="olderTrades">Load earlier executions</button></label>`;
+  const row = (text, control) => `<label class="flow-row"><span>${text}</span>${control}</label>`;
+  const check = (key, text) => row(text, `<input class="flow-switch" type="checkbox" data-flow="${key}" ${S.flow[key] ? 'checked' : ''}>`);
+  const numeric = (key, label, min, max, step = 1) => row(label,
+    `<input class="flow-input" type="number" data-flow="${key}" min="${min}" max="${max}" step="${step}" value="${esc(S.flow[key])}">`);
+  const date = (key, text) => row(text, `<input class="flow-input" type="date" data-flow="${key}" value="${esc(S.flow[key])}">`);
+  const page = (id, contents) => `<section class="flow-page" id="flowPage-${id}" role="tabpanel" aria-labelledby="flowTab-${id}" hidden>${contents}</section>`;
+  $('flowMenu').innerHTML = `<div class="flow-panel-head"><h2 id="flowTitle">Order flow</h2>
+    <button class="flow-close" type="button" id="flowClose" aria-label="Close order flow settings">×</button></div>
+    <div class="flow-tabs" id="flowTabs" role="tablist" aria-label="Order flow settings">${tabs.map(([id, label]) =>
+      `<button type="button" id="flowTab-${id}" role="tab" aria-controls="flowPage-${id}">${label}</button>`).join('')}</div>
+    <div class="flow-scroll" id="flowScroll">
+      ${page('chart', `<fieldset class="flow-card"><legend>Chart mode</legend><div class="flow-modes">${modes.map(([id, label]) =>
+        `<label class="flow-mode"><input type="radio" name="flow-mode" data-flow="mode" value="${id}" ${S.flow.mode === id ? 'checked' : ''}>
+          <span class="flow-mode-face"><span class="flow-mini" data-mode="${id}" aria-hidden="true"><i></i><i></i><i></i></span>${label}</span></label>`).join('')}</div></fieldset>
+        <div class="flow-card"><h3>Footprint display</h3>${numeric('ticks', 'Ticks per row · 0 = auto', 0, 100000000)}
+          ${check('quote', 'Quote volume')}${check('body', 'Candle bodies')}${check('poc', 'Point of control')}${check('utc', 'UTC timestamps')}</div>
+        <details class="flow-card"><summary>Cell labels & colors</summary>${check('labels', 'Cell values')}${check('compact', 'Compact numbers')}
+          ${numeric('labelWidth', 'Minimum label width (px)', 45, 180)}${numeric('labelHeight', 'Minimum row height (px)', 10, 50)}
+          ${[['buy', 'Buy'], ['sell', 'Sell'], ['positive', 'Positive delta'], ['negative', 'Negative delta'], ['neutral', 'Neutral']].map(([key, label]) =>
+            row(label, `<input class="flow-input" type="color" data-flow="${key}" value="${esc(S.flow[key])}">`)).join('')}</details>`)}
+      ${page('analytics', `<div class="flow-card"><h3>Delta</h3>${check('delta', 'Volume delta histogram')}${check('cvd', 'Cumulative volume delta')}
+          ${row('CVD reset', select('reset', [['history', 'Available history'], ['day', 'Daily UTC'], ['anchor', 'Date (UTC)']]))}
+          <div id="flowAnchor">${date('anchor', 'Anchor date')}</div></div>
+        <div class="flow-card"><h3>Volume profile</h3>
+          ${row('Range', select('profile', [['off', 'Off'], ['visible', 'Visible range'], ['session', 'Current UTC session'], ['fixed', 'Fixed UTC dates']]))}
+          ${numeric('valueArea', 'Value area %', 1, 100)}<div id="flowDates">${date('rangeStart', 'From')}${date('rangeEnd', 'Through')}</div></div>
+        <details class="flow-card"><summary>Imbalance</summary>${check('imbalance', 'Diagonal imbalances')}${check('stacks', 'Stacked imbalances')}
+          ${numeric('ratio', 'Imbalance ratio', 1, 100, 0.1)}${numeric('minimum', 'Minimum executed volume', 0, 1000000000, 'any')}
+          ${numeric('stack', 'Stack length', 2, 20)}${check('zero', 'Allow zero comparison')}</details>`)}
+      ${page('liquidity', `<div class="flow-card"><h3>Order book heatmap</h3>${check('heat', 'Show resting liquidity')}
+          ${row('Sample interval', select('heatSeconds', [1, 2, 5, 10, 30, 60].map((n) => [n, `${n} s`])))}
+          ${row('Retention', select('heatRetention', [60, 300, 900].map((n) => [n, `${n / 60} min`])))}
+          ${numeric('heatTicks', 'Ticks per row', 1, 100000000)}${numeric('heatMin', 'Minimum resting quantity', 0, 1000000000, 'any')}
+          ${numeric('heatOpacity', 'Intensity %', 5, 100)}
+          ${row('Palette', select('heatPalette', [['cool', 'Teal / violet'], ['warm', 'Gold / red']]))}</div>`)}
+      ${page('history', `<div class="flow-card"><h3>Executed trades</h3>${check('viewportHistory', 'Load footprint history automatically')}
+        ${numeric('historyPages', 'Pages per manual load', 1, 3)}</div>
+        <button class="flow-action" type="button" id="olderTrades">Load earlier executions</button>`)}
+    </div>`;
+  selectFlowTab($('flowTab-chart'), false);
+  syncFlowFields();
+  $('flowClose').onclick = () => closeFlowPanel(true);
+  $('flowTabs').onclick = (event) => {
+    const tab = event.target.closest('[role="tab"]');
+    if (tab) selectFlowTab(tab);
+  };
+  $('flowTabs').onkeydown = (event) => {
+    const keys = ['ArrowLeft', 'ArrowRight', 'Home', 'End'];
+    if (!keys.includes(event.key)) return;
+    event.preventDefault();
+    const tabs = [...$('flowTabs').children], i = tabs.indexOf(event.target);
+    const next = { ArrowLeft: (i + tabs.length - 1) % tabs.length, ArrowRight: (i + 1) % tabs.length,
+      Home: 0, End: tabs.length - 1 }[event.key];
+    selectFlowTab(tabs[next]);
+  };
   $('olderTrades').onclick = async (event) => {
     const button = event.currentTarget;
     button.disabled = true;
@@ -2629,17 +2727,31 @@ function flowSettings() {
 }
 $('flowBtn').onclick = (event) => {
   event.stopPropagation();
-  flowSettings();
-  toggleMenu('flowMenu', 'flowBtn');
+  if (!$('flowTitle')) flowSettings();
+  if (toggleMenu('flowMenu', 'flowBtn')) {
+    $('flowBtn').setAttribute('aria-expanded', 'true');
+    $('flowTabs').querySelector('[aria-selected="true"]').focus({ preventScroll: true });
+  }
 };
 $('flowMenu').onclick = (event) => event.stopPropagation();
-document.addEventListener('click', () => $('flowMenu').classList.remove('open'));
+document.addEventListener('click', () => closeFlowPanel());
+window.addEventListener('resize', () => {
+  const menu = $('flowMenu');
+  if (menu.classList.contains('open')) positionMenu(menu, $('flowBtn'));
+});
+document.addEventListener('keydown', (event) => {
+  if (event.key !== 'Escape' || !$('flowMenu').classList.contains('open')) return;
+  event.preventDefault();
+  event.stopImmediatePropagation();
+  closeFlowPanel(true);
+}, true);
 $('flowMenu').onchange = (event) => {
   const input = event.target, key = input.dataset.flow;
   if (!key || !input.validity.valid || (input.type === 'number' && !Number.isFinite(input.valueAsNumber))) return;
   S.flow[key] = input.type === 'checkbox' ? input.checked : input.type === 'number' ? input.valueAsNumber
     : ['heatSeconds', 'heatRetention'].includes(key) ? +input.value : input.value;
   if (key === 'mode' && S.flow.mode !== 'candle') S.view.barW = Math.max(S.view.barW, 86);
+  if (key === 'reset' || key === 'profile') syncFlowFields();
   store.set(flowKey, S.flow);
   if (key.startsWith('heat')) {
     if (S.flow.heat) updateHeatmap();
