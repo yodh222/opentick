@@ -1,7 +1,7 @@
 (function (root) {
   'use strict';
 
-  function footprint(ctx, bar, x, width, yOf, step, settings) {
+  function footprint(ctx, bar, x, width, yOf, step, settings, marks) {
     if (!bar) return;
     const height = Math.abs(yOf(step) - yOf(0));
     const half = width * 0.46, showText = settings.labels && width >= 65 && height >= 13;
@@ -40,6 +40,44 @@
         ctx.strokeStyle = '#eab660';
         ctx.strokeRect(x - half, y, half * 2, h);
       }
+      const mark = marks?.get(level.key);
+      if (mark?.buy || mark?.sell) {
+        if (mark.sell) {
+          ctx.fillStyle = settings.sell;
+          ctx.fillRect(x - half, y, mark.sellStack ? 4 : 2, h);
+        }
+        if (mark.buy) {
+          ctx.fillStyle = settings.buy;
+          ctx.fillRect(x + half - (mark.buyStack ? 4 : 2), y, mark.buyStack ? 4 : 2, h);
+        }
+      }
+    }
+    ctx.restore();
+  }
+
+  function profile(ctx, data, width, yOf, step, priceLabel) {
+    if (!data) return;
+    const max = Math.max(...data.levels.map((level) => level.total));
+    if (!max) return;
+    const span = Math.min(115, width * 0.19);
+    ctx.save();
+    for (const level of data.levels) {
+      const y = yOf(level.price + step), height = Math.max(1, yOf(level.price) - y);
+      const buy = level.buy / max * span, sell = level.sell / max * span;
+      const area = level.price >= data.val && level.price <= data.vah;
+      ctx.fillStyle = area ? '#16c78470' : '#16c78430';
+      ctx.fillRect(width - buy, y, buy, height);
+      ctx.fillStyle = area ? '#ea394370' : '#ea394330';
+      ctx.fillRect(width - buy - sell, y, sell, height);
+    }
+    ctx.textAlign = 'right';
+    ctx.textBaseline = 'bottom';
+    ctx.font = '10px monospace';
+    for (const [label, price, color] of [['POC', data.poc, '#eab660'], ['VAL', data.val, '#7299db'], ['VAH', data.vah, '#7299db']]) {
+      const y = yOf(price);
+      ctx.fillStyle = color;
+      ctx.fillRect(width - span - 20, y, span + 20, 1);
+      ctx.fillText(`${label} ${priceLabel(price)}`, width - 4, y);
     }
     ctx.restore();
   }
@@ -82,5 +120,5 @@
     ctx.restore();
   }
 
-  root.OTFlowRender = { footprint, indicator };
+  root.OTFlowRender = { footprint, indicator, profile };
 })(window);

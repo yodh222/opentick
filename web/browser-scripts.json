@@ -4,6 +4,7 @@
   "market-data/history.js",
   "storage/trade-cache.js",
   "orderflow/footprint.js",
+  "orderflow/profile.js",
   "renderers/orderflow.js",
   "engine.js"
 ]

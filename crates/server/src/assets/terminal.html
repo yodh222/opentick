@@ -569,7 +569,73 @@ footer{background:var(--panel);border-top:1px solid var(--border);display:flex;f
 (function (root) {
   'use strict';
 
-  function footprint(ctx, bar, x, width, yOf, step, settings) {
+  function imbalance(levels, { ratio = 3, minimum = 0, stack = 3, zero = false, quote = false } = {}) {
+    const indexed = new Map(levels.map((level) => [level.key, quote ? level.quote : level]));
+    const compare = (value, other) => value > 0 && value >= minimum
+      && (other > 0 ? value >= ratio * other : zero);
+    const flags = new Map(levels.map(({ key }) => {
+      const v = indexed.get(key);
+      return [key, { buy: compare(v.buyVolume, indexed.get(key - 1n)?.sellVolume || 0),
+        sell: compare(v.sellVolume, indexed.get(key + 1n)?.buyVolume || 0) }];
+    }));
+    for (const side of ['buy', 'sell']) {
+      let run = [], previous;
+      for (const { key } of levels) {
+        if (!flags.get(key)[side] || previous === undefined || key !== previous + 1n) run = [];
+        if (flags.get(key)[side]) {
+          run.push(key);
+          if (run.length === stack) for (const member of run) flags.get(member)[side + 'Stack'] = true;
+          else if (run.length > stack) flags.get(key)[side + 'Stack'] = true;
+        }
+        previous = key;
+      }
+    }
+    return flags;
+  }
+
+  function volumeProfile(candles, { valueArea = 70, quote = false } = {}) {
+    const indexed = new Map();
+    for (const candle of candles) {
+      if (!candle) continue;
+      for (const level of candle.levels) {
+        if (!indexed.has(level.key)) indexed.set(level.key, { key: level.key, price: level.price, buy: 0, sell: 0 });
+        const row = indexed.get(level.key), volume = quote ? level.quote : level;
+        row.buy += volume.buyVolume;
+        row.sell += volume.sellVolume;
+      }
+    }
+    const levels = [...indexed.values()].sort((a, b) => a.key < b.key ? -1 : 1);
+    if (!levels.length) return null;
+    let total = 0, peak = 0;
+    levels.forEach((level, i) => {
+      level.total = level.buy + level.sell;
+      level.delta = level.buy - level.sell;
+      total += level.total;
+      if (level.total > levels[peak].total) peak = i;
+    });
+    let low = peak, high = peak, included = levels[peak].total;
+    const target = total * Math.max(1, Math.min(100, valueArea)) / 100;
+    while (included < target && (low > 0 || high < levels.length - 1)) {
+      const lower = levels[low - 1], upper = levels[high + 1];
+      // Compare immediate neighboring rows. Skip empty runs in one step when
+      // both neighbors are empty. Equal volumes expand toward the lower price.
+      const bid = lower?.key === levels[low].key - 1n ? lower.total : 0;
+      const ask = upper?.key === levels[high].key + 1n ? upper.total : 0;
+      if (lower && (!upper || bid >= ask)) included += levels[--low].total;
+      else included += levels[++high].total;
+    }
+    return { levels, total, included, poc: levels[peak].price, val: levels[low].price, vah: levels[high].price };
+  }
+
+  const api = { imbalance, volumeProfile };
+  if (typeof module !== 'undefined' && module.exports) module.exports = api;
+  else root.OTProfile = api;
+})(typeof window !== 'undefined' ? window : globalThis);
+
+(function (root) {
+  'use strict';
+
+  function footprint(ctx, bar, x, width, yOf, step, settings, marks) {
     if (!bar) return;
     const height = Math.abs(yOf(step) - yOf(0));
     const half = width * 0.46, showText = settings.labels && width >= 65 && height >= 13;
@@ -608,6 +674,44 @@ footer{background:var(--panel);border-top:1px solid var(--border);display:flex;f
         ctx.strokeStyle = '#eab660';
         ctx.strokeRect(x - half, y, half * 2, h);
       }
+      const mark = marks?.get(level.key);
+      if (mark?.buy || mark?.sell) {
+        if (mark.sell) {
+          ctx.fillStyle = settings.sell;
+          ctx.fillRect(x - half, y, mark.sellStack ? 4 : 2, h);
+        }
+        if (mark.buy) {
+          ctx.fillStyle = settings.buy;
+          ctx.fillRect(x + half - (mark.buyStack ? 4 : 2), y, mark.buyStack ? 4 : 2, h);
+        }
+      }
+    }
+    ctx.restore();
+  }
+
+  function profile(ctx, data, width, yOf, step, priceLabel) {
+    if (!data) return;
+    const max = Math.max(...data.levels.map((level) => level.total));
+    if (!max) return;
+    const span = Math.min(115, width * 0.19);
+    ctx.save();
+    for (const level of data.levels) {
+      const y = yOf(level.price + step), height = Math.max(1, yOf(level.price) - y);
+      const buy = level.buy / max * span, sell = level.sell / max * span;
+      const area = level.price >= data.val && level.price <= data.vah;
+      ctx.fillStyle = area ? '#16c78470' : '#16c78430';
+      ctx.fillRect(width - buy, y, buy, height);
+      ctx.fillStyle = area ? '#ea394370' : '#ea394330';
+      ctx.fillRect(width - buy - sell, y, sell, height);
+    }
+    ctx.textAlign = 'right';
+    ctx.textBaseline = 'bottom';
+    ctx.font = '10px monospace';
+    for (const [label, price, color] of [['POC', data.poc, '#eab660'], ['VAL', data.val, '#7299db'], ['VAH', data.vah, '#7299db']]) {
+      const y = yOf(price);
+      ctx.fillStyle = color;
+      ctx.fillRect(width - span - 20, y, span + 20, 1);
+      ctx.fillText(`${label} ${priceLabel(price)}`, width - 4, y);
     }
     ctx.restore();
   }
@@ -650,7 +754,7 @@ footer{background:var(--panel);border-top:1px solid var(--border);display:flex;f
     ctx.restore();
   }
 
-  root.OTFlowRender = { footprint, indicator };
+  root.OTFlowRender = { footprint, indicator, profile };
 })(window);
 
 /*
@@ -1792,6 +1896,7 @@ const S = {
 };
 const FLOW_DEFAULT = { mode: 'candle', ticks: 0, quote: false, compact: true, labels: true,
   body: false, poc: true, delta: false, cvd: false, reset: 'history', anchor: '',
+  profile: 'off', valueArea: 70, rangeStart: '', rangeEnd: '', imbalance: false, ratio: 3, minimum: 0, stack: 3, zero: false,
   buy: '#16c784', sell: '#ea3943', positive: '#16c784', negative: '#ea3943', neutral: '#5878ac' };
 S.flow = { ...FLOW_DEFAULT, ...store.get('flow', {}) };
 if (!['candle', 'bidask', 'delta', 'volume'].includes(S.flow.mode)) S.flow.mode = 'candle';
@@ -1872,6 +1977,7 @@ function flowSettings() {
   const select = (key, options) => `<select data-flow="${key}">${options.map(([v, label]) =>
     `<option value="${v}" ${v === S.flow[key] ? 'selected' : ''}>${label}</option>`).join('')}</select>`;
   const check = (key, text) => `<label><input type="checkbox" data-flow="${key}" ${S.flow[key] ? 'checked' : ''}>${text}</label>`;
+  const numeric = (key, label, min, max, step = 1) => `<label>${label} <input type="number" data-flow="${key}" min="${min}" max="${max}" step="${step}" value="${esc(S.flow[key])}"></label>`;
   $('flowMenu').innerHTML = `<label>Chart ${select('mode', modes)}</label>
     <label>Ticks/row (0 automatic) <input type="number" min="0" max="100000000" value="${S.flow.ticks}" data-flow="ticks"></label>
     ${check('quote', 'Quote volume')}${check('compact', 'Compact numbers')}${check('labels', 'Cell values')}
@@ -1879,6 +1985,13 @@ function flowSettings() {
     ${check('cvd', 'Cumulative volume delta')}
     <label>CVD reset ${select('reset', [['history', 'Available history'], ['day', 'Daily UTC'], ['anchor', 'Date (UTC)']])}</label>
     <label>Anchor <input type="date" data-flow="anchor" value="${esc(S.flow.anchor)}"></label>
+    <label>Volume profile ${select('profile', [['off', 'Off'], ['visible', 'Visible range'], ['session', 'Current UTC session'], ['fixed', 'Fixed UTC dates']])}</label>
+    ${numeric('valueArea', 'Value area %', 1, 100)}
+    <label>From <input type="date" data-flow="rangeStart" value="${esc(S.flow.rangeStart)}"></label>
+    <label>Through <input type="date" data-flow="rangeEnd" value="${esc(S.flow.rangeEnd)}"></label>
+    ${check('imbalance', 'Diagonal and stacked imbalances')}${numeric('ratio', 'Imbalance ratio', 1, 100, 0.1)}
+    ${numeric('minimum', 'Minimum executed volume', 0, 1000000000, 'any')}${numeric('stack', 'Stack length', 2, 20)}
+    ${check('zero', 'Allow zero comparison')}
     ${[['buy', 'Buy'], ['sell', 'Sell'], ['positive', 'Positive delta'], ['negative', 'Negative delta'], ['neutral', 'Neutral']].map(([k, label]) =>
       `<label>${label} <input type="color" data-flow="${k}" value="${esc(S.flow[k])}"></label>`).join('')}
     <label><button type="button" id="olderTrades">Load earlier executions</button></label>`;
@@ -2011,6 +2124,7 @@ function visibleRange() {
 
 // ---------- drawing ----------
 let raf = 0;
+let profileCache = null;
 function draw() { if (!raf) raf = requestAnimationFrame(() => { raf = 0; paint(); }); }
 function line(x1, y1, x2, y2, color, w = 1, dash = null) {
   ctx.strokeStyle = color; ctx.lineWidth = w; ctx.setLineDash(dash || []); ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke(); ctx.setLineDash([]);
@@ -2035,7 +2149,8 @@ function paint() {
   const pad = (ph - pl) * 0.06 || ph * 0.01 || 1;
   yScale = { hi: ph + pad, lo: pl - pad, top: main.y, h: main.h };
   const showFootprint = flowOn() && S.flow.mode !== 'candle';
-  const showFlow = showFootprint || (flowOn() && (S.flow.delta || S.flow.cvd));
+  const showProfile = flowOn() && S.flow.profile !== 'off';
+  const showFlow = showFootprint || showProfile || (flowOn() && (S.flow.delta || S.flow.cvd));
   const tick = inst().tick || 0.01;
   const ticks = S.flow.ticks || Math.max(1, Math.min(100000000, Math.ceil(niceStep((yScale.hi - yScale.lo) / 34) / tick)));
   const flow = showFlow && S.data.tf === S.tf ? S.be.getFootprint(S.symbol, S.tf, ticks) : null;
@@ -2073,12 +2188,34 @@ function paint() {
   for (let i = lo; i <= hi; i++) {
     const c = b[i], x = Math.round(xOf(i)), up = c.c >= c.o, col = up ? '#16c784' : '#ea3943';
     const footprint = showFootprint && flow?.chart.get(c.t * 1000);
-    if (footprint) OTFlowRender.footprint(ctx, footprint, x, S.view.barW, yOf, flow.chart.bucket.width, { ...S.flow, plotHeight: main.h });
+    if (footprint) {
+      const marks = S.flow.imbalance ? OTProfile.imbalance(footprint.levels, S.flow) : null;
+      OTFlowRender.footprint(ctx, footprint, x, S.view.barW, yOf, flow.chart.bucket.width, { ...S.flow, plotHeight: main.h }, marks);
+    }
     if (showFootprint && !S.flow.body) continue;
     const bodyWidth = showFootprint ? Math.min(4, bw) : bw;
     ctx.fillStyle = col; ctx.fillRect(x, yOf(c.h), 1, Math.max(1, yOf(c.l) - yOf(c.h)));
     const top = yOf(Math.max(c.o, c.c)), bot = yOf(Math.min(c.o, c.c));
     ctx.fillRect(Math.round(x - bodyWidth / 2), top, Math.max(1, Math.round(bodyWidth)), Math.max(1, bot - top));
+  }
+  if (showProfile && flow) {
+    let start = b[lo]?.t * 1000, end = b[hi]?.t * 1000 + tfSec() * 1000;
+    if (S.flow.profile === 'session') {
+      start = OTFootprint.candleStart(Date.now(), '1d'); end = start + 86400000;
+    } else if (S.flow.profile === 'fixed') {
+      start = Date.parse(S.flow.rangeStart); end = Date.parse(S.flow.rangeEnd) + 86400000;
+    }
+    const key = [flow.chart.marketId, S.tf, ticks, S.flow.profile, start, end, S.flow.quote, S.flow.valueArea, flow.coverage.revision].join('|');
+    if (profileCache?.key !== key) {
+      const profileChart = S.flow.profile === 'visible' ? flow.chart
+        : new OTFootprint.Footprint(flow.chart.marketId, '1d', inst().tick.toFixed(12), ticks);
+      if (profileChart !== flow.chart) {
+        for (const trade of flow.coverage.trades) if (trade.timestamp >= start && trade.timestamp < end) profileChart.add(trade);
+      }
+      const candles = [...profileChart.candles.keys()].filter((time) => time >= start && time < end).map((time) => profileChart.get(time));
+      profileCache = { key, data: OTProfile.volumeProfile(candles, S.flow) };
+    }
+    OTFlowRender.profile(ctx, profileCache.data, plotW(), yOf, flow.chart.bucket.width, fp);
   }
   // overlays
   const series = (key, color, w = 1.4, dash = null) => {
@@ -2129,7 +2266,7 @@ function paint() {
   }
   if (S.pickReplay && hv) { line(Math.round(hv.x) + 0.5, 0, Math.round(hv.x) + 0.5, H - TIME_H, '#3b82f6', 2); }
   paintLegend(b, d, mono);
-  if (showFootprint) {
+  if (showFootprint || showProfile) {
     const info = flow?.coverage;
     const message = !info?.start ? 'Waiting for executed trades' : info.gaps.length
       ? `Execution gaps: ${info.gaps.length}` : `Executions since ${new Date(info.start).toISOString().slice(0, 19)}Z · open candle partial`;
