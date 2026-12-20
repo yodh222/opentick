@@ -58,10 +58,12 @@
       this.timeframe = timeframe;
       this.bucket = priceBucket(tickSize, ticksPerRow);
       this.candles = new Map();
+      this.tradeIds = new Set();
     }
 
     add(trade) {
-      if (trade.marketId !== this.marketId) return;
+      if (trade.marketId !== this.marketId || this.tradeIds.has(trade.tradeId)) return;
+      this.tradeIds.add(trade.tradeId);
       const timestamp = candleStart(trade.timestamp, this.timeframe);
       let candle = this.candles.get(timestamp);
       if (!candle) {

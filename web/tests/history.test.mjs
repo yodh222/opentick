@@ -30,3 +30,40 @@ test('leaves missing IDs visible after short history and handles unavailable sto
   await db.write('test', []);
   assert.deepEqual(await db.read('test'), []);
 });
+
+test('seeds a historical candle by time, continues by ID and stops at the exclusive boundary', async () => {
+  const start = 1766300000000, end = start + 900000;
+  const candle = new history.CandleTradeHistory('test', start, end);
+  const requests = [];
+  const normalize = (row) => ({ marketId: 'test', tradeId: row.a, timestamp: row.T });
+  const fetch = (query) => {
+    requests.push(query);
+    return requests.length === 1
+      ? Array.from({ length: 1000 }, (_, i) => ({ a: 100 + i, T: start }))
+      : [{ a: 1099, T: start }, { a: 1100, T: end - 1 }, { a: 1101, T: end }];
+  };
+  assert.equal((await candle.load(fetch, normalize)).length, 1000);
+  assert.equal(candle.status, 'pending');
+  assert.equal((await candle.load(fetch, normalize)).length, 1);
+  assert.equal(candle.status, 'complete');
+  assert.deepEqual(requests, [{ limit: 1000, startTime: start, endTime: end - 1 }, { limit: 1000, fromId: 1100 }]);
+  assert.equal(candle.trades.size, 1001);
+});
+
+test('splits empty long windows into sub-hour queries and caps dense candles as partial', async () => {
+  const hour = 3600000;
+  const candle = new history.CandleTradeHistory('test', 0, hour + 1);
+  const requests = [];
+  const empty = (query) => { requests.push(query); return []; };
+  await candle.load(empty);
+  await candle.load(empty);
+  assert.deepEqual(requests, [{ limit: 1000, startTime: 0, endTime: hour - 1 }, { limit: 1000, startTime: hour, endTime: hour }]);
+  assert.equal(candle.status, 'complete');
+  const dense = new history.CandleTradeHistory('test', 0, hour);
+  const normalize = ({ a }) => ({ tradeId: a });
+  for (let i = 0; i < 20; i++) {
+    await dense.load(({ fromId = 1 }) => Array.from({ length: 1000 }, (_, n) => ({ a: fromId + n, T: 0 })), normalize);
+  }
+  assert.equal(dense.status, 'partial');
+  assert.equal(dense.trades.size, 12000);
+});
