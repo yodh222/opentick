@@ -2,6 +2,7 @@
   "market-data/trades.js",
   "market-data/trade-store.js",
   "market-data/history.js",
+  "market-data/orderbook.js",
   "storage/trade-cache.js",
   "orderflow/footprint.js",
   "orderflow/profile.js",

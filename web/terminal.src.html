@@ -361,7 +361,9 @@ function renderIndMenu() {
 }
 function selectSymbol(id) {
   S.symbol = id; store.set('symbol', id); S.view.offset = 0; S.selected = null; S.data = null;
-  $('symMenu').classList.remove('open'); syncHeader(); renderQuotes(); loadCandles(); loadDom(); loadReplay(); loadAlerts(); renderWatch(); renderTicket();
+  $('symMenu').classList.remove('open'); syncHeader(); renderQuotes(); loadCandles();
+  if ($('domPane').classList.contains('on')) loadDom();
+  loadReplay(); loadAlerts(); renderWatch(); renderTicket();
   if (flowSupported) S.be.watchExecutions(id);
 }
 const flowOn = () => flowSupported && S.replay.state === 'off';
@@ -461,7 +463,13 @@ async function loadCandles() {
     draw();
   } catch (e) { if (my === candleSeq && backend === S.be) toast('Could not load candles', e.message, 'err'); }
 }
-async function loadDom() { try { S.dom = await S.be.dom(S.symbol, 14); renderDom(); } catch (_) { /* next poll retries */ } }
+async function loadDom() {
+  const backend = S.be, symbol = S.symbol;
+  try {
+    const book = await backend.dom(symbol, 14);
+    if (S.be === backend && symbol === S.symbol) { S.dom = book; renderDom(); }
+  } catch (_) { /* next refresh retries */ }
+}
 async function loadAccount() { try { S.account = await S.be.account(); renderAccount(); draw(); } catch (_) { /* next poll retries */ } }
 async function loadAlerts() { try { S.alerts = await S.be.alertsList(0); renderAlerts(); } catch (_) { /* next poll retries */ } }
 async function loadReplay() { try { S.replay = await S.be.replay(S.symbol); renderReplay(); } catch (_) { /* next poll retries */ } }
@@ -991,7 +999,11 @@ function renderReplay() {
 
 // ---------- order ticket ----------
 const sideTabs = (id, p) => { for (const b of $(id).children) b.classList.toggle('on', b.dataset.p === p); };
-function showSide(p) { sideTabs('sideTabs', p); for (const id of ['ticket', 'domPane', 'watch']) $(id).classList.toggle('on', id === p); }
+function showSide(p) {
+  sideTabs('sideTabs', p);
+  for (const id of ['ticket', 'domPane', 'watch']) $(id).classList.toggle('on', id === p);
+  if (p !== 'domPane') S.be.setDepthSymbol?.(null);
+}
 $('sideTabs').onclick = (e) => { const p = e.target.dataset.p; if (p) { showSide(p); if (p === 'domPane') loadDom(); if (p === 'watch') renderWatch(); } };
 $('tkBuy').onclick = () => { S.side = 'LONG'; renderTicket(); };
 $('tkSell').onclick = () => { S.side = 'SHORT'; renderTicket(); };
@@ -1036,7 +1048,8 @@ $('tkSubmit').onclick = async () => {
 // ---------- depth, watchlist ----------
 function renderDom() {
   const d = S.dom; if (!d) return;
-  const dd = decimals(inst().tick), max = Math.max(d.bids[d.bids.length - 1].c, d.asks[d.asks.length - 1].c);
+  if (d.status === 'synchronizing') { $('dom').textContent = 'Synchronizing Binance order book…'; return; }
+  const dd = decimals(inst().tick), max = Math.max(d.bids.at(-1)?.c || 0, d.asks.at(-1)?.c || 0, 1e-12);
   const row = (l, cls, col) => `<div class="r ${cls}"><div class="bar" style="width:${(l.c / max) * 100}%;background:${col}"></div><span>${fp(l.p, dd)}</span><span>${l.s.toFixed(3)}</span><span>${l.c.toFixed(3)}</span></div>`;
   $('dom').innerHTML = `<div class="hdr"><span>Price</span><span>Size</span><span>Total</span></div>`
     + d.asks.slice().reverse().map((l) => row(l, 'down', '#ea394318')).join('')
@@ -1144,7 +1157,7 @@ const hideMaker = () => { $('maker').classList.remove('open'); store.set('makerS
 $('makerX').onclick = hideMaker; $('maker').querySelector('a').addEventListener('click', hideMaker);
 syncHeader(); renderQuotes(); renderTicket(); renderWatch(); resize();
 if (flowSupported) S.be.watchExecutions(S.symbol);
-await Promise.all([loadCandles(), loadAccount(), loadAlerts(), loadReplay(), loadDom()]);
+await Promise.all([loadCandles(), loadAccount(), loadAlerts(), loadReplay()]);
 })();
 </script>
 </body>

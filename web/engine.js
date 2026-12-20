@@ -15,6 +15,7 @@
   const { Footprint, candleStart, klineDelta } = isNode ? require('./orderflow/footprint.js') : root.OTFootprint;
   const { pageTrades } = isNode ? require('./market-data/history.js') : root.OTHistory;
   const { TradeCache } = isNode ? require('./storage/trade-cache.js') : root.OTTradeCache;
+  const { OrderBook } = isNode ? require('./market-data/orderbook.js') : root.OTBook;
 
   const SCALE = 1000000;
   const INITIAL_EQUITY_MICRO = 100000000000;
@@ -777,7 +778,8 @@
       this.cache = new Map(); this.inflight = new Map();
       this.tradeCache = new TradeCache(opts.indexedDB || root.indexedDB);
       this.requests = new Set();
-      this.book = {}; this.change = {}; this.lastTrade = {}; this.bookCache = {};
+      this.book = {}; this.change = {}; this.lastTrade = {};
+      this.streamRequestId = 0;
       this.lastBookId = {}; this.stale = false; this.lastMsg = 0;
       for (const m of this.markets) {
         const id = m.inst.id;
@@ -957,17 +959,22 @@
       const gap = m.trades.read().gaps.at(-1);
       if (gap) void this.fetchTradeHistory(m, { ...gap, pages: 2 }).catch(() => {});
     }
+    setDepthSymbol(sym) {
+      if (this.depthMarket?.inst.id === sym || (!this.depthMarket && sym == null)) return;
+      if (this.depthMarket) this.depthSubscription('UNSUBSCRIBE');
+      this.depth?.reset();
+      this.depthMarket = sym == null ? null : this.market(sym);
+      const m = this.depthMarket;
+      this.depth = m ? new OrderBook('spot', () => this.getJson(`/api/v3/depth?symbol=${m.pair}&limit=500`)) : null;
+      if (m) this.depthSubscription('SUBSCRIBE');
+    }
+    depthSubscription(method) {
+      if (this.ws?.readyState !== 1 || !this.depthMarket) return;
+      this.ws.send(JSON.stringify({ method, params: [`${this.depthMarket.pair.toLowerCase()}@depth@100ms`], id: ++this.streamRequestId }));
+    }
     async dom(sym, levels = 12) {
-      const m = this.market(sym), want = Math.min(50, Math.max(1, levels));
-      const limit = [5, 10, 20, 50].find((x) => x >= want) || 50;
-      try {
-        const d = await this.getJson(`/api/v3/depth?symbol=${m.pair}&limit=${limit}`);
-        const side = (rows) => { let c = 0; return rows.slice(0, want).map(([p, s]) => { c += +s; return { p: +p, s: +s, c }; }); };
-        const bids = side(d.bids), asks = side(d.asks);
-        const cb = bids.length ? bids[bids.length - 1].c : 0, ca = asks.length ? asks[asks.length - 1].c : 0;
-        this.bookCache[sym] = { bids, asks, spread: bids.length && asks.length ? asks[0].p - bids[0].p : 0, imbalance: cb + ca > 0 ? (cb - ca) / (cb + ca) : 0 };
-      } catch (_) { /* keep showing the last book we had */ }
-      return this.bookCache[sym] || super.dom(sym, levels);
+      this.setDepthSymbol(sym);
+      return this.depth.view(Math.min(50, Math.max(1, levels)));
     }
     async replayAction(q) {
       const m = this.market(q.symbol);
@@ -979,7 +986,10 @@
       const streams = this.markets.map((m) => { const s = m.pair.toLowerCase(); return `${s}@aggTrade/${s}@bookTicker/${s}@miniTicker`; }).join('/');
       const ws = new this.WS(BINANCE_WS + streams);
       this.ws = ws;
+      this.depth?.reset();
+      this.lastBookId = {};
       this.openedAt = Date.now();
+      ws.onopen = () => { if (this.ws === ws) this.depthSubscription('SUBSCRIBE'); };
       const num = (v) => { const n = Number(v); return Number.isFinite(n) ? n : NaN; };
       ws.onmessage = (ev) => {
         if (this.ws !== ws) return;
@@ -1005,6 +1015,8 @@
             }
           }
           this.lastTrade[id] = trade.timestamp;
+        } else if (d.e === 'depthUpdate') {
+          if (m === this.depthMarket) this.depth.update(d);
         } else if (d.e === '24hrMiniTicker') {
           const o = num(d.o), c = num(d.c);
           if (o > 0 && c > 0) this.change[id] = ((c - o) / o) * 100;
@@ -1016,7 +1028,12 @@
           if (b > 0 && a > 0) this.book[id] = { bid: b, ask: a };
         }
       };
-      ws.onclose = () => { if (!this.closed && this.ws === ws) this.reconnect = setTimeout(() => this.openStream(), 3000); };
+      ws.onclose = () => {
+        if (this.closed || this.ws !== ws) return;
+        this.depth?.reset();
+        this.stale = true;
+        this.reconnect = setTimeout(() => this.openStream(), 3000);
+      };
       ws.onerror = () => { try { ws.close(); } catch (_) { /* closing anyway */ } };
     }
     nextPrice(m) {
@@ -1040,6 +1057,7 @@
       this.closed = true;
       clearInterval(this.timer); clearInterval(this.watchdog); clearInterval(this.tradeMaintenance); clearTimeout(this.reconnect);
       for (const request of this.requests) request.abort();
+      this.depth?.reset();
       if (this.ws) try { this.ws.close(); } catch (_) { /* already closed */ }
     }
   }

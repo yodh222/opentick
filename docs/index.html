@@ -385,6 +385,112 @@ footer{background:var(--panel);border-top:1px solid var(--border);display:flex;f
 (function (root) {
   'use strict';
 
+  const id = (value) => Number.isSafeInteger(value) && value >= 0;
+  const decimal = /^(?:0|[1-9]\d*)(?:\.\d{1,12})?$/;
+
+  function levels(rows) {
+    return Array.isArray(rows) && rows.length <= 5000 && rows.every((row) =>
+      Array.isArray(row) && row.length >= 2 && typeof row[0] === 'string' && typeof row[1] === 'string'
+      && row[0].length <= 26 && row[1].length <= 26 && decimal.test(row[0]) && +row[0] > 0 && decimal.test(row[1]));
+  }
+
+  function apply(side, rows) {
+    for (const [price, quantity] of rows) {
+      const key = +price, size = +quantity;
+      if (size === 0) side.delete(key);
+      else side.set(key, size);
+    }
+  }
+
+  class OrderBook {
+    constructor(type, snapshot) {
+      this.type = type;
+      this.snapshot = snapshot;
+      this.reset();
+    }
+
+    reset() {
+      this.generation = (this.generation || 0) + 1;
+      this.bids = new Map(); this.asks = new Map();
+      this.queue = []; this.last = null;
+      this.valid = false; this.pending = false;
+      this.retryAt = 0;
+    }
+
+    update(event) {
+      if (!id(event.U) || !id(event.u) || event.U > event.u || !levels(event.b) || !levels(event.a)
+          || (this.type === 'usdm' && !id(event.pu))) {
+        this.reset();
+        return;
+      }
+      if (this.last !== null && this.append(event)) return;
+      if (this.last !== null || this.queue.length >= 512) this.reset();
+      this.queue.push(event);
+      if (!this.pending && Date.now() >= this.retryAt) this.load();
+    }
+
+    append(event) {
+      const future = this.type === 'usdm';
+      if (event.u < this.last || (event.u === this.last && (!future || this.valid))) return true;
+      const contiguous = future ? this.valid ? event.pu === this.last : event.U <= this.last && event.u >= this.last
+        : event.U <= this.last + 1;
+      if (!contiguous) return false;
+      apply(this.bids, event.b);
+      apply(this.asks, event.a);
+      // Re-snapshot a drifting book rather than silently evict near-side levels.
+      if (this.bids.size > 5000 || this.asks.size > 5000) return false;
+      this.last = event.u;
+      this.valid = true;
+      this.timestamp = Number.isSafeInteger(event.E) ? event.E : Date.now();
+      return true;
+    }
+
+    async load() {
+      const generation = this.generation;
+      this.pending = true;
+      try {
+        const data = await this.snapshot();
+        if (generation !== this.generation) return;
+        if (!id(data.lastUpdateId) || !levels(data.bids) || !levels(data.asks)) throw new Error('Invalid depth snapshot');
+        this.last = data.lastUpdateId;
+        apply(this.bids, data.bids);
+        apply(this.asks, data.asks);
+        for (const event of this.queue) if (!this.append(event)) throw new Error('Depth gap');
+        this.queue = [];
+      } catch (_) {
+        if (generation === this.generation) {
+          const newest = this.queue.at(-1);
+          this.reset();
+          if (newest) this.queue.push(newest);
+          this.retryAt = Date.now() + 1500;
+        }
+      } finally {
+        if (generation === this.generation) this.pending = false;
+      }
+    }
+
+    view(want) {
+      if (!this.valid) return { status: 'synchronizing', bids: [], asks: [], spread: 0, imbalance: 0 };
+      const side = (rows, sign) => {
+        let c = 0;
+        return [...rows].sort(([a], [b]) => (a - b) * sign).slice(0, want)
+          .map(([p, s]) => ({ p, s, c: (c += s) }));
+      };
+      const bids = side(this.bids, -1), asks = side(this.asks, 1);
+      const bid = bids[0]?.p, ask = asks[0]?.p;
+      const cb = bids.at(-1)?.c || 0, ca = asks.at(-1)?.c || 0;
+      return { status: 'synchronized', timestamp: this.timestamp, bids, asks, bid, ask,
+        spread: bid && ask ? ask - bid : 0, imbalance: cb + ca ? (cb - ca) / (cb + ca) : 0 };
+    }
+  }
+
+  if (typeof module !== 'undefined' && module.exports) module.exports = { OrderBook };
+  else root.OTBook = { OrderBook };
+})(typeof window !== 'undefined' ? window : globalThis);
+
+(function (root) {
+  'use strict';
+
   const RETENTION_MS = 24 * 60 * 60 * 1000;
   const LIMIT = 5000;
 
@@ -774,6 +880,7 @@ footer{background:var(--panel);border-top:1px solid var(--border);display:flex;f
   const { Footprint, candleStart, klineDelta } = isNode ? require('./orderflow/footprint.js') : root.OTFootprint;
   const { pageTrades } = isNode ? require('./market-data/history.js') : root.OTHistory;
   const { TradeCache } = isNode ? require('./storage/trade-cache.js') : root.OTTradeCache;
+  const { OrderBook } = isNode ? require('./market-data/orderbook.js') : root.OTBook;
 
   const SCALE = 1000000;
   const INITIAL_EQUITY_MICRO = 100000000000;
@@ -1536,7 +1643,8 @@ footer{background:var(--panel);border-top:1px solid var(--border);display:flex;f
       this.cache = new Map(); this.inflight = new Map();
       this.tradeCache = new TradeCache(opts.indexedDB || root.indexedDB);
       this.requests = new Set();
-      this.book = {}; this.change = {}; this.lastTrade = {}; this.bookCache = {};
+      this.book = {}; this.change = {}; this.lastTrade = {};
+      this.streamRequestId = 0;
       this.lastBookId = {}; this.stale = false; this.lastMsg = 0;
       for (const m of this.markets) {
         const id = m.inst.id;
@@ -1716,17 +1824,22 @@ footer{background:var(--panel);border-top:1px solid var(--border);display:flex;f
       const gap = m.trades.read().gaps.at(-1);
       if (gap) void this.fetchTradeHistory(m, { ...gap, pages: 2 }).catch(() => {});
     }
+    setDepthSymbol(sym) {
+      if (this.depthMarket?.inst.id === sym || (!this.depthMarket && sym == null)) return;
+      if (this.depthMarket) this.depthSubscription('UNSUBSCRIBE');
+      this.depth?.reset();
+      this.depthMarket = sym == null ? null : this.market(sym);
+      const m = this.depthMarket;
+      this.depth = m ? new OrderBook('spot', () => this.getJson(`/api/v3/depth?symbol=${m.pair}&limit=500`)) : null;
+      if (m) this.depthSubscription('SUBSCRIBE');
+    }
+    depthSubscription(method) {
+      if (this.ws?.readyState !== 1 || !this.depthMarket) return;
+      this.ws.send(JSON.stringify({ method, params: [`${this.depthMarket.pair.toLowerCase()}@depth@100ms`], id: ++this.streamRequestId }));
+    }
     async dom(sym, levels = 12) {
-      const m = this.market(sym), want = Math.min(50, Math.max(1, levels));
-      const limit = [5, 10, 20, 50].find((x) => x >= want) || 50;
-      try {
-        const d = await this.getJson(`/api/v3/depth?symbol=${m.pair}&limit=${limit}`);
-        const side = (rows) => { let c = 0; return rows.slice(0, want).map(([p, s]) => { c += +s; return { p: +p, s: +s, c }; }); };
-        const bids = side(d.bids), asks = side(d.asks);
-        const cb = bids.length ? bids[bids.length - 1].c : 0, ca = asks.length ? asks[asks.length - 1].c : 0;
-        this.bookCache[sym] = { bids, asks, spread: bids.length && asks.length ? asks[0].p - bids[0].p : 0, imbalance: cb + ca > 0 ? (cb - ca) / (cb + ca) : 0 };
-      } catch (_) { /* keep showing the last book we had */ }
-      return this.bookCache[sym] || super.dom(sym, levels);
+      this.setDepthSymbol(sym);
+      return this.depth.view(Math.min(50, Math.max(1, levels)));
     }
     async replayAction(q) {
       const m = this.market(q.symbol);
@@ -1738,7 +1851,10 @@ footer{background:var(--panel);border-top:1px solid var(--border);display:flex;f
       const streams = this.markets.map((m) => { const s = m.pair.toLowerCase(); return `${s}@aggTrade/${s}@bookTicker/${s}@miniTicker`; }).join('/');
       const ws = new this.WS(BINANCE_WS + streams);
       this.ws = ws;
+      this.depth?.reset();
+      this.lastBookId = {};
       this.openedAt = Date.now();
+      ws.onopen = () => { if (this.ws === ws) this.depthSubscription('SUBSCRIBE'); };
       const num = (v) => { const n = Number(v); return Number.isFinite(n) ? n : NaN; };
       ws.onmessage = (ev) => {
         if (this.ws !== ws) return;
@@ -1764,6 +1880,8 @@ footer{background:var(--panel);border-top:1px solid var(--border);display:flex;f
             }
           }
           this.lastTrade[id] = trade.timestamp;
+        } else if (d.e === 'depthUpdate') {
+          if (m === this.depthMarket) this.depth.update(d);
         } else if (d.e === '24hrMiniTicker') {
           const o = num(d.o), c = num(d.c);
           if (o > 0 && c > 0) this.change[id] = ((c - o) / o) * 100;
@@ -1775,7 +1893,12 @@ footer{background:var(--panel);border-top:1px solid var(--border);display:flex;f
           if (b > 0 && a > 0) this.book[id] = { bid: b, ask: a };
         }
       };
-      ws.onclose = () => { if (!this.closed && this.ws === ws) this.reconnect = setTimeout(() => this.openStream(), 3000); };
+      ws.onclose = () => {
+        if (this.closed || this.ws !== ws) return;
+        this.depth?.reset();
+        this.stale = true;
+        this.reconnect = setTimeout(() => this.openStream(), 3000);
+      };
       ws.onerror = () => { try { ws.close(); } catch (_) { /* closing anyway */ } };
     }
     nextPrice(m) {
@@ -1799,6 +1922,7 @@ footer{background:var(--panel);border-top:1px solid var(--border);display:flex;f
       this.closed = true;
       clearInterval(this.timer); clearInterval(this.watchdog); clearInterval(this.tradeMaintenance); clearTimeout(this.reconnect);
       for (const request of this.requests) request.abort();
+      this.depth?.reset();
       if (this.ws) try { this.ws.close(); } catch (_) { /* already closed */ }
     }
   }
@@ -1968,7 +2092,9 @@ function renderIndMenu() {
 }
 function selectSymbol(id) {
   S.symbol = id; store.set('symbol', id); S.view.offset = 0; S.selected = null; S.data = null;
-  $('symMenu').classList.remove('open'); syncHeader(); renderQuotes(); loadCandles(); loadDom(); loadReplay(); loadAlerts(); renderWatch(); renderTicket();
+  $('symMenu').classList.remove('open'); syncHeader(); renderQuotes(); loadCandles();
+  if ($('domPane').classList.contains('on')) loadDom();
+  loadReplay(); loadAlerts(); renderWatch(); renderTicket();
   if (flowSupported) S.be.watchExecutions(id);
 }
 const flowOn = () => flowSupported && S.replay.state === 'off';
@@ -2068,7 +2194,13 @@ async function loadCandles() {
     draw();
   } catch (e) { if (my === candleSeq && backend === S.be) toast('Could not load candles', e.message, 'err'); }
 }
-async function loadDom() { try { S.dom = await S.be.dom(S.symbol, 14); renderDom(); } catch (_) { /* next poll retries */ } }
+async function loadDom() {
+  const backend = S.be, symbol = S.symbol;
+  try {
+    const book = await backend.dom(symbol, 14);
+    if (S.be === backend && symbol === S.symbol) { S.dom = book; renderDom(); }
+  } catch (_) { /* next refresh retries */ }
+}
 async function loadAccount() { try { S.account = await S.be.account(); renderAccount(); draw(); } catch (_) { /* next poll retries */ } }
 async function loadAlerts() { try { S.alerts = await S.be.alertsList(0); renderAlerts(); } catch (_) { /* next poll retries */ } }
 async function loadReplay() { try { S.replay = await S.be.replay(S.symbol); renderReplay(); } catch (_) { /* next poll retries */ } }
@@ -2598,7 +2730,11 @@ function renderReplay() {
 
 // ---------- order ticket ----------
 const sideTabs = (id, p) => { for (const b of $(id).children) b.classList.toggle('on', b.dataset.p === p); };
-function showSide(p) { sideTabs('sideTabs', p); for (const id of ['ticket', 'domPane', 'watch']) $(id).classList.toggle('on', id === p); }
+function showSide(p) {
+  sideTabs('sideTabs', p);
+  for (const id of ['ticket', 'domPane', 'watch']) $(id).classList.toggle('on', id === p);
+  if (p !== 'domPane') S.be.setDepthSymbol?.(null);
+}
 $('sideTabs').onclick = (e) => { const p = e.target.dataset.p; if (p) { showSide(p); if (p === 'domPane') loadDom(); if (p === 'watch') renderWatch(); } };
 $('tkBuy').onclick = () => { S.side = 'LONG'; renderTicket(); };
 $('tkSell').onclick = () => { S.side = 'SHORT'; renderTicket(); };
@@ -2643,7 +2779,8 @@ $('tkSubmit').onclick = async () => {
 // ---------- depth, watchlist ----------
 function renderDom() {
   const d = S.dom; if (!d) return;
-  const dd = decimals(inst().tick), max = Math.max(d.bids[d.bids.length - 1].c, d.asks[d.asks.length - 1].c);
+  if (d.status === 'synchronizing') { $('dom').textContent = 'Synchronizing Binance order book…'; return; }
+  const dd = decimals(inst().tick), max = Math.max(d.bids.at(-1)?.c || 0, d.asks.at(-1)?.c || 0, 1e-12);
   const row = (l, cls, col) => `<div class="r ${cls}"><div class="bar" style="width:${(l.c / max) * 100}%;background:${col}"></div><span>${fp(l.p, dd)}</span><span>${l.s.toFixed(3)}</span><span>${l.c.toFixed(3)}</span></div>`;
   $('dom').innerHTML = `<div class="hdr"><span>Price</span><span>Size</span><span>Total</span></div>`
     + d.asks.slice().reverse().map((l) => row(l, 'down', '#ea394318')).join('')
@@ -2751,7 +2888,7 @@ const hideMaker = () => { $('maker').classList.remove('open'); store.set('makerS
 $('makerX').onclick = hideMaker; $('maker').querySelector('a').addEventListener('click', hideMaker);
 syncHeader(); renderQuotes(); renderTicket(); renderWatch(); resize();
 if (flowSupported) S.be.watchExecutions(S.symbol);
-await Promise.all([loadCandles(), loadAccount(), loadAlerts(), loadReplay(), loadDom()]);
+await Promise.all([loadCandles(), loadAccount(), loadAlerts(), loadReplay()]);
 })();
 </script>
 </body>

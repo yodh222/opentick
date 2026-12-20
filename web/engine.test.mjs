@@ -276,7 +276,7 @@ await be.replayAction({ symbol: 1, action: 'stop' });
     }
     if (u.pathname === '/api/v3/ticker/24hr') return json(Object.keys(base).map((s) => ({ symbol: s, priceChangePercent: '1.25' })));
     if (u.pathname === '/api/v3/ticker/bookTicker') return json(Object.keys(base).map((s) => ({ symbol: s, bidPrice: String(base[s] - 0.01), askPrice: String(base[s] + 0.01) })));
-    if (u.pathname === '/api/v3/depth') return json({ bids: [['46999.99', '1.5'], ['46999.5', '2']], asks: [['47000.01', '1'], ['47000.5', '3']] });
+    if (u.pathname === '/api/v3/depth') return json({ lastUpdateId: 10, bids: [['46999.99', '1.5'], ['46999.5', '2']], asks: [['47000.01', '1'], ['47000.5', '3']] });
     return { ok: false, status: 404, json: async () => ({}) };
   };
   let sock;
@@ -329,6 +329,9 @@ await be.replayAction({ symbol: 1, action: 'stop' });
   const r = await live.placeOrder({ symbol: 1, side: 'LONG', kind: 'MARKET', qty: 0.1 });
   assert.ok(r.filled);
   assert.equal((await live.account()).positions[0].entry, 47200);
+  assert.equal((await live.dom(1, 12)).status, 'synchronizing');
+  sock.onmessage({ data: JSON.stringify({ data: { e: 'depthUpdate', s: 'BTCUSDT', U: 11, u: 12, b: [], a: [] } }) });
+  await new Promise((resolve) => setImmediate(resolve));
   const book = await live.dom(1, 12);
   assert.equal(book.bids[0].p, 46999.99);
   const rp = await live.replayAction({ symbol: 1, action: 'start', tf: '1h', index: 500 });
