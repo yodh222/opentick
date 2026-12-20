@@ -14,8 +14,18 @@ try {
   await page.addInitScript(() => {
     const fillRect = CanvasRenderingContext2D.prototype.fillRect;
     CanvasRenderingContext2D.prototype.fillRect = function (...args) {
-      if (this.canvas.id === 'chart' && ['#477b70', '#92585f'].includes(this.fillStyle)) window.drewFallbackCandle = true;
+      if (this.canvas.id === 'chart') {
+        if (args[0] === 0 && args[1] === 0 && this.fillStyle === '#0c0e13') window.priceTicks = [];
+        if (['#477b70', '#92585f'].includes(this.fillStyle)) window.drewFallbackCandle = true;
+      }
       return fillRect.apply(this, args);
+    };
+    const fillText = CanvasRenderingContext2D.prototype.fillText;
+    CanvasRenderingContext2D.prototype.fillText = function (text, x, y, ...rest) {
+      if (this.canvas.id === 'chart' && this.fillStyle === '#7d8698' && Math.abs(x - (this.canvas.clientWidth - 68)) < 1) {
+        window.priceTicks?.push(text);
+      }
+      return fillText.call(this, text, x, y, ...rest);
     };
     const pairs = ['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'XRPUSDT'];
     const prices = ['100.01', '110.01', '120.01', '130.01'];
@@ -88,6 +98,22 @@ try {
   await page.locator('[data-flow="cvd"]').check();
   await page.locator('[data-flow="heat"]').check();
   await page.locator('#flowBtn').click();
+  await page.waitForFunction(() => window.priceTicks?.length > 1);
+  const axes = await page.locator('#chart').boundingBox();
+  const x = axes.x + axes.width - 25, y = axes.y + 110;
+  const before = await page.evaluate(() => window.priceTicks.join('|'));
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x, y + 140, { steps: 5 });
+  await page.mouse.up();
+  await page.waitForFunction((ticks) => window.priceTicks.join('|') !== ticks
+    && document.querySelector('#priceAuto').getAttribute('aria-pressed') === 'false', before);
+  await page.mouse.dblclick(x, y);
+  await page.waitForFunction(() => document.querySelector('#priceAuto').getAttribute('aria-pressed') === 'true');
+  await page.mouse.wheel(0, -200);
+  await page.waitForFunction(() => document.querySelector('#priceAuto').getAttribute('aria-pressed') === 'false');
+  await page.locator('#priceAuto').click();
+  await page.waitForFunction(() => document.querySelector('#priceAuto').getAttribute('aria-pressed') === 'true');
   await page.locator('#sideTabs [data-p="domPane"]').click();
   await page.waitForFunction(() => document.querySelector('#dom').textContent.includes('Spread'));
   await page.locator('#tapeTab').click();

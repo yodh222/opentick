@@ -65,6 +65,8 @@ main{display:grid;grid-template-columns:44px minmax(0,1fr) 300px;min-height:0}
 .rail hr{width:24px;border:0;border-top:1px solid var(--border);margin:4px 0}
 .chart-wrap{position:relative;min-width:0;min-height:0;background:var(--bg);touch-action:none}
 #chart{position:absolute;inset:0;width:100%;height:100%;display:block}
+.price-auto{position:absolute;right:5px;bottom:3px;padding:2px 9px;border-radius:4px;color:var(--muted);font:10px var(--mono)}
+.price-auto:hover,.price-auto[aria-pressed="true"]{color:var(--text);background:var(--panel2)}
 .float-tools{position:absolute;top:8px;right:84px;display:none;gap:4px;background:var(--panel2);border:1px solid var(--border);border-radius:7px;padding:4px;z-index:5;box-shadow:0 8px 20px #0008}
 .float-tools.open{display:flex}
 .float-tools button{padding:4px 8px;border-radius:5px;color:var(--text);white-space:nowrap}
@@ -208,6 +210,7 @@ footer{background:var(--panel);border-top:1px solid var(--border);display:flex;f
   <nav class="rail" id="rail"></nav>
   <section class="chart-wrap" id="chartWrap">
     <canvas id="chart"></canvas>
+    <button class="price-auto" type="button" id="priceAuto" aria-label="Reset price scale to automatic" aria-pressed="true" title="Price scale: drag or scroll the right axis. Double-click the axis or click Auto to reset.">Auto</button>
     <div class="float-tools" id="floatTools"></div>
     <div class="hint" id="hint"></div>
     <div class="maker" id="maker"><i class="pfp pfp-lg" role="img" aria-label="RitOnchain"></i><div><b>OpenTick is built by @RitOnchain</b><span class="muted">Open source, written in Anthropic's Rattle. Follow for more tools like this.</span></div>
@@ -394,7 +397,12 @@ for (const i of S.instruments) S.quotes[i.id] = { last: i.last, bid: i.bid, ask:
 
 // ---------- header ----------
 $('tfs').innerHTML = TFS.map((t) => `<button data-tf="${t}">${t}</button>`).join('');
-$('tfs').onclick = (e) => { const t = e.target.dataset.tf; if (t) { S.tf = t; store.set('tf', t); S.view.offset = 0; syncHeader(); loadCandles(); } };
+$('tfs').onclick = (e) => {
+  const t = e.target.dataset.tf;
+  if (t && t !== S.tf) {
+    S.tf = t; store.set('tf', t); S.view.offset = 0; S.view.priceRange = null; syncHeader(); loadCandles();
+  }
+};
 function syncHeader() {
   for (const b of $('tfs').children) b.classList.toggle('on', b.dataset.tf === S.tf);
   $('symName').textContent = inst().symbol; $('tkSym').textContent = inst().symbol;
@@ -428,7 +436,7 @@ function renderIndMenu() {
   });
 }
 function selectSymbol(id) {
-  S.symbol = id; store.set('symbol', id); S.view.offset = 0; S.selected = null; S.data = null;
+  S.symbol = id; store.set('symbol', id); S.view.offset = 0; S.view.priceRange = null; S.selected = null; S.data = null;
   $('symMenu').classList.remove('open'); syncHeader(); renderQuotes(); loadCandles();
   if ($('domPane').classList.contains('on')) loadDom();
   if (flowSupported && S.flow.heat) updateHeatmap();
@@ -626,9 +634,23 @@ function idxOfTime(t) {
   const i = OT.findBarIndex(b, t);
   return i + (t - b[i].t) / tfSec();
 }
-let yScale = { hi: 1, lo: 0, top: 0, h: 1 };
-const yOf = (p) => yScale.top + 8 + ((yScale.hi - p) / (yScale.hi - yScale.lo)) * (yScale.h - 16);
-const pOfY = (y) => yScale.hi - ((y - yScale.top - 8) / (yScale.h - 16)) * (yScale.hi - yScale.lo);
+let yScale = { hi: 1, lo: 0, top: 0, h: 1 }, autoPriceSpan = 1;
+const priceHeight = () => Math.max(1, yScale.h - 16);
+const yOf = (p) => yScale.top + 8 + ((yScale.hi - p) / (yScale.hi - yScale.lo)) * priceHeight();
+const pOfY = (y) => yScale.hi - ((y - yScale.top - 8) / priceHeight()) * (yScale.hi - yScale.lo);
+const onPriceAxis = (x, y) => x >= plotW() && y >= yScale.top && y < yScale.top + yScale.h;
+function priceZoom(anchor, fraction, span) {
+  const minimum = Math.max((inst().tick || 0.01) * 4, Math.abs(anchor) * 1e-8);
+  const width = Math.max(minimum, Math.min(autoPriceSpan * 100, span));
+  S.view.priceRange = { hi: anchor + width * fraction, lo: anchor - width * (1 - fraction) };
+  draw();
+}
+function priceZoomAnchor(y) {
+  const fraction = Math.max(0, Math.min(1, (y - yScale.top - 8) / priceHeight()));
+  return { fraction, anchor: yScale.hi - fraction * (yScale.hi - yScale.lo) };
+}
+function resetPriceScale() { S.view.priceRange = null; draw(); }
+$('priceAuto').onclick = resetPriceScale;
 function visibleRange() {
   const b = bars();
   const lo = Math.max(0, Math.floor(idxOf(0)) - 1), hi = Math.min(b.length - 1, Math.ceil(idxOf(plotW())) + 1);
@@ -660,7 +682,10 @@ function paint() {
   if (S.ind.bb.on) for (let i = lo; i <= hi; i++) { const u = S.maps.bbUpper.get(b[i].t), l = S.maps.bbLower.get(b[i].t); if (u > ph) ph = u; if (l < pl) pl = l; }
   if (!isFinite(ph)) { ph = 1; pl = 0; }
   const pad = (ph - pl) * 0.06 || ph * 0.01 || 1;
-  yScale = { hi: ph + pad, lo: pl - pad, top: main.y, h: main.h };
+  const automatic = { hi: ph + pad, lo: pl - pad };
+  autoPriceSpan = automatic.hi - automatic.lo;
+  yScale = { ...(S.view.priceRange || automatic), top: main.y, h: main.h };
+  $('priceAuto').setAttribute('aria-pressed', String(!S.view.priceRange));
   const showFootprint = flowOn() && S.flow.mode !== 'candle';
   const showProfile = flowOn() && S.flow.profile !== 'off';
   const showFlow = showFootprint || showProfile || (flowOn() && (S.flow.delta || S.flow.cvd));
@@ -991,6 +1016,10 @@ cv.addEventListener('pointerdown', (e) => {
   cv.setPointerCapture(e.pointerId); pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
   if (pointers.size === 2) { const [a, b] = [...pointers.values()]; pinch = { d: Math.hypot(a.x - b.x, a.y - b.y), barW: S.view.barW }; drag = null; return; }
   const P = chartPoint(e); S.hover = { x: P.x, y: P.y };
+  if (onPriceAxis(P.x, P.y) && bars().length) {
+    drag = { kind: 'price-scale', y0: e.clientY, span: yScale.hi - yScale.lo, ...priceZoomAnchor(P.y) };
+    return;
+  }
   if (P.x > plotW() || P.y > H - TIME_H) { drag = { kind: 'pan', x0: e.clientX, off0: S.view.offset }; return; }
   if (S.pickReplay) { startReplayAt(P.fi); return; }
   if (S.tool === 'cursor') {
@@ -1015,6 +1044,11 @@ cv.addEventListener('pointermove', (e) => {
   if (pointers.has(e.pointerId)) pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
   if (pinch && pointers.size === 2) { const [a, b] = [...pointers.values()]; S.view.barW = Math.max(2, Math.min(180, pinch.barW * Math.hypot(a.x - b.x, a.y - b.y) / pinch.d)); draw(); return; }
   const P = chartPoint(e); S.hover = { x: P.x, y: P.y };
+  if (drag?.kind === 'price-scale') {
+    const factor = Math.exp(Math.max(-5, Math.min(5, (e.clientY - drag.y0) / 160)));
+    priceZoom(drag.anchor, drag.fraction, drag.span * factor);
+    return;
+  }
   if (drag) {
     if (drag.kind === 'pan') {
       S.view.offset = Math.max(-40, Math.min(bars().length - 10, drag.off0 + (e.clientX - drag.x0) / S.view.barW));
@@ -1032,7 +1066,8 @@ cv.addEventListener('pointermove', (e) => {
         if (drag.sl0) { dw.sl = { t: drag.sl0.t + dt, p: drag.sl0.p + dp }; dw.tp = { t: drag.tp0.t + dt, p: drag.tp0.p + dp }; } }
       drag.moved = true;
     }
-  } else if (S.tool === 'cursor') cv.style.cursor = P.x > plotW() ? 'ns-resize' : hitTest(P) ? 'pointer' : 'crosshair';
+  } else if (onPriceAxis(P.x, P.y)) cv.style.cursor = 'ns-resize';
+  else if (S.tool === 'cursor') cv.style.cursor = hitTest(P) ? 'pointer' : 'crosshair';
   else cv.style.cursor = 'crosshair';
   draw();
 });
@@ -1051,13 +1086,25 @@ function endPointer(e) {
 cv.addEventListener('pointerup', endPointer); cv.addEventListener('pointercancel', endPointer);
 cv.addEventListener('pointerleave', () => { if (!drag) { S.hover = null; draw(); } });
 cv.addEventListener('wheel', (e) => { e.preventDefault();
+  const P = chartPoint(e);
+  if (onPriceAxis(P.x, P.y) && bars().length && e.deltaY) {
+    const { anchor, fraction } = priceZoomAnchor(P.y);
+    const pixels = e.deltaY * (e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? H : 1);
+    const factor = Math.exp(Math.max(-1, Math.min(1, pixels / 400)));
+    priceZoom(anchor, fraction, (yScale.hi - yScale.lo) * factor);
+    return;
+  }
   if (e.ctrlKey || Math.abs(e.deltaY) >= Math.abs(e.deltaX)) S.view.barW = Math.max(2, Math.min(180, S.view.barW * (e.deltaY > 0 ? 0.9 : 1.1)));
   else {
     S.view.offset = Math.max(-40, Math.min(bars().length - 10, S.view.offset - e.deltaX / S.view.barW));
     if (e.deltaX < 0) maybeLoadHistory();
   }
   draw(); }, { passive: false });
-cv.addEventListener('dblclick', () => { S.view.offset = 0; S.view.barW = 8; draw(); });
+cv.addEventListener('dblclick', (e) => {
+  const P = chartPoint(e);
+  if (!onPriceAxis(P.x, P.y)) { S.view.offset = 0; S.view.barW = S.flow.mode === 'candle' ? 8 : 86; }
+  resetPriceScale();
+});
 document.addEventListener('keydown', (e) => {
   if (e.target.matches('input,textarea')) return;
   if (e.key === 'Escape') { setTool('cursor'); S.selected = null; S.measure = null; S.pickReplay = false; $('hint').classList.remove('open'); renderFloat(); draw(); }
