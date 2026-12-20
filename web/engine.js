@@ -509,7 +509,7 @@
       const now = opts.nowSec ?? Math.floor(Date.now() / 1000);
       this.engine = new PaperEngine();
       this.rng = makeRng(0x0BAD5EED12345678n);
-      this.markets = INSTRUMENTS.map((inst) => {
+      this.markets = (opts.instruments ?? INSTRUMENTS).map((inst) => {
         const minutes = minuteHistory(inst.id, opts.minutes ?? HISTORY_MINUTES, now);
         const dailyOld = dailyHistory(inst.id, DAILY_DAYS, minutes[0].t, minutes[0].o);
         const last = minutes[minutes.length - 1].c;
@@ -738,7 +738,7 @@
   }
 
 
-  // ---------- the live backend: real crypto prices from Binance's free public API ----------
+  // ---------- the live backend: exchange prices from Binance's public API ----------
   // Binance's market-data hosts need no API key and allow requests from browsers, so each
   // visitor's tab fetches candles and the order book and streams trades on its own. The
   // engine, alerts, replay and paper account work exactly as in LocalBackend; only where
@@ -770,7 +770,7 @@
 
   class LiveBackend extends LocalBackend {
     constructor(opts = {}) {
-      super({ ...opts, autoTick: false, minutes: 1440 });
+      super({ ...opts, autoTick: false, instruments: [] });
       this.source = 'binance';
       this.provider = opts.provider || SPOT;
       this.marketType = this.provider.type;
@@ -784,13 +784,14 @@
       this.book = {}; this.change = {}; this.lastTrade = {};
       this.streamRequestId = 0;
       this.lastBookId = {}; this.stale = true; this.lastMsg = 0;
-      for (const m of this.markets) {
-        const id = m.inst.id;
-        m.inst = { ...m.inst, symbol: LIVE_PAIRS[id], quote: 'USDT', tick: LIVE_TICKS[id] };
-        m.pair = LIVE_PAIRS[id];
-        m.trades = new TradeStore(marketId(this.marketType, m.pair));
-        m.tickText = LIVE_TICKS[id].toFixed(8);
-      }
+      const instruments = INSTRUMENTS.map((inst) => ({
+        ...inst, symbol: LIVE_PAIRS[inst.id], quote: 'USDT', tick: LIVE_TICKS[inst.id],
+      }));
+      this.markets = [...instruments, ...(this.provider.extraInstruments || [])].map((inst) => ({
+        inst: { ...inst }, pair: inst.symbol, optional: !LIVE_PAIRS[inst.id],
+        tickText: inst.tick.toFixed(8), trades: new TradeStore(marketId(this.marketType, inst.symbol)),
+        last: 0, replay: new Replay(0), replayTime: 0,
+      }));
     }
     static async create(opts = {}) {
       const be = new this(opts);
@@ -815,7 +816,11 @@
     }
     async start(timeoutMs) {
       // One-minute candles for every symbol; if this fails the caller falls back to simulated data.
-      await Promise.all(this.markets.map((m) => this.ensure(m, '1m', true, timeoutMs)));
+      const started = await Promise.all(this.markets.map(async (m) => {
+        try { await this.ensure(m, '1m', true, timeoutMs); return m; }
+        catch (error) { if (!m.optional) throw error; return null; }
+      }));
+      this.markets = started.filter(Boolean);
       for (const m of this.markets) {
         const bars = this.cache.get(`${m.inst.id}|1m`).bars;
         if (!bars.length) throw new Error('Binance returned no candles');

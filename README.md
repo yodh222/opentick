@@ -62,7 +62,7 @@ The live demo uses real Binance prices. The native binary uses a built-in, repro
 
 Open the **[live demo](https://ritonchain.github.io/opentick/)**. GitHub Pages can't run a native binary, so the page runs [`web/engine.js`](web/engine.js) instead: a line-for-line JavaScript port of the Rattle crates that answers the same API inside your tab.
 
-The browser connects to public Binance endpoints for BTC, ETH, SOL and XRP against USDT. Use the market selector to choose Spot, USD-M perpetual futures or simulation. The source badge shows the active feed and labels any fallback to simulation. All orders are paper trades. On a stale trade feed, the app freezes its paper-account marks and reconnects.
+The browser connects to public Binance endpoints for BTC, ETH, SOL and XRP against USDT. Choose **Binance USD-M Futures** and select **XAUUSDT · Gold perpetual** in the symbol menu for the USDT-settled gold contract. The market selector also offers Spot and simulation. The source badge shows the active feed and labels any fallback to simulation. All orders are paper trades. On a stale trade feed, the app freezes its paper-account marks and reconnects.
 
 ## Order Flow Terminal
 

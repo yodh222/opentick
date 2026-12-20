@@ -13,6 +13,8 @@
     publicStream: 'wss://fstream.binance.com/public/stream?streams=',
     marketTopics: ['aggTrade', 'miniTicker', 'markPrice@1s', 'forceOrder'],
     stats: '/ticker/24hr', quotes: '/ticker/bookTicker', symbolFilter: false,
+    extraInstruments: [{ id: 5, symbol: 'XAUUSDT', name: 'Gold perpetual', base: 'XAU', quote: 'USDT',
+      tick: 0.01, quantityStep: 0.001 }],
   };
 
   function topics(markets, suffixes) {

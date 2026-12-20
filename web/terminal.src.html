@@ -514,7 +514,7 @@ function syncHeader() {
 }
 function renderSymMenu() {
   $('symMenu').innerHTML = S.instruments.map((i) => { const q = S.quotes[i.id] || {};
-    return `<div class="row" data-id="${i.id}"><b>${esc(i.symbol)}</b><span class="mono">${fp(q.last, decimals(i.tick))}</span><span class="mono ${sgn(q.change24h)}">${(q.change24h || 0).toFixed(2)}%</span></div>`; }).join('');
+    return `<div class="row" data-id="${i.id}"><div><b>${esc(i.symbol)}</b>${i.name ? `<div class="muted">${esc(i.name)}</div>` : ''}</div><span class="mono">${fp(q.last, decimals(i.tick))}</span><span class="mono ${sgn(q.change24h)}">${(q.change24h || 0).toFixed(2)}%</span></div>`; }).join('');
 }
 function toggleMenu(id, button) {
   const menu = $(id), wasOpen = menu.classList.contains('open');
@@ -1514,7 +1514,7 @@ $('tkSell').onclick = () => { S.side = 'SHORT'; renderTicket(); };
 $('tkKinds').onclick = (e) => { const k = e.target.dataset.k; if (k) { S.kind = k; const q = S.quotes[S.symbol] || {}, d = decimals(inst().tick);
   if (k !== 'MARKET' && !$('tkLimit').value) $('tkLimit').value = (q.last || 0).toFixed(d);
   if ((k === 'STOP' || k === 'STOP_LIMIT') && !$('tkStop').value) $('tkStop').value = (q.last || 0).toFixed(d); renderTicket(); } };
-const PRESETS = { 1: [0.01, 0.05, 0.1, 0.5, 1], 2: [0.1, 0.5, 1, 5, 10], 3: [1, 5, 10, 50, 100], 4: [100, 500, 1000, 5000, 10000] };
+const PRESETS = { 1: [0.01, 0.05, 0.1, 0.5, 1], 2: [0.1, 0.5, 1, 5, 10], 3: [1, 5, 10, 50, 100], 4: [100, 500, 1000, 5000, 10000], 5: [0.001, 0.01, 0.05, 0.1, 1] };
 function presets() { return PRESETS[S.symbol] || [0.01, 0.1, 1, 10, 100]; }
 $('tkPresets').onclick = (e) => { const v = e.target.dataset.v; if (v) { $('tkQty').value = v; renderTicket(); } };
 const qtyStep = () => presets()[0];
