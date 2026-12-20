@@ -781,7 +781,7 @@
       this.requests = new Set();
       this.book = {}; this.change = {}; this.lastTrade = {};
       this.streamRequestId = 0;
-      this.lastBookId = {}; this.stale = false; this.lastMsg = 0;
+      this.lastBookId = {}; this.stale = true; this.lastMsg = 0;
       for (const m of this.markets) {
         const id = m.inst.id;
         m.inst = { ...m.inst, symbol: LIVE_PAIRS[id], quote: 'USDT', tick: LIVE_TICKS[id] };
@@ -934,13 +934,14 @@
       }
       return m.historyReady;
     }
-    async loadOlderTrades(symbol) {
+    async loadOlderTrades(symbol, pages = 1) {
       const m = this.market(symbol);
+      const count = Number.isSafeInteger(pages) ? Math.min(3, Math.max(1, pages)) : 1;
       await this.watchExecutions(symbol);
       const first = m.trades.read().trades[0]?.tradeId;
       if (first == null) return this.fetchTradeHistory(m, {});
       if (m.trades.floor >= 0 || first === 0) return 0;
-      return this.fetchTradeHistory(m, { fromId: Math.max(0, first - 1000), toId: first - 1 });
+      return this.fetchTradeHistory(m, { fromId: Math.max(0, first - count * 1000), toId: first - 1, pages: count });
     }
     async fetchTradeHistory(m, query) {
       if (this.closed || Date.now() < this.historyRetryAt) throw new Error('Binance history is temporarily paused');
@@ -953,9 +954,13 @@
     }
     acceptExecution(m, raw) {
       const trade = normalizeTrade(raw, this.marketType, m.pair);
-      if (this.closed || !m.trades.add(trade)) return null;
+      if (!this.closed && trade && this.recordExecution(m, trade)) return trade;
+      return null;
+    }
+    recordExecution(m, trade) {
+      if (!m.trades.add(trade)) return false;
       if (this.activeFootprint?.chart.marketId === trade.marketId) this.activeFootprint.chart.add(trade);
-      return trade;
+      return true;
     }
     maintainTrades() {
       for (const m of this.markets) {
@@ -967,7 +972,14 @@
       const m = this.executionMarket;
       if (!m || this.stale || Date.now() < this.historyRetryAt) return;
       const gap = m.trades.read().gaps.at(-1);
-      if (gap) void this.fetchTradeHistory(m, { ...gap, pages: 2 }).catch(() => {});
+      if (!gap) { m.recovery = null; return; }
+      if (m.recovery?.fromId !== gap.fromId) m.recovery = { fromId: gap.fromId, failures: 0, retryAt: 0 };
+      const state = m.recovery;
+      if (m.historyRequest || Date.now() < state.retryAt || state.failures >= 3) return;
+      void this.fetchTradeHistory(m, { ...gap, pages: 2 }).catch(() => 0).then((added) => {
+        if (!added) state.failures++;
+        state.retryAt = Date.now() + 15000 * (2 ** state.failures);
+      });
     }
     setDepthSymbol(sym) {
       if (this.depthMarket?.inst.id === sym || (!this.depthMarket && sym == null)) return;
@@ -1010,16 +1022,17 @@
         const d = msg?.data;
         if (!d || (this.marketType === 'usdm' && (d.st === 2 || d.o?.st === 2))) return;
         const m = this.markets.find((x) => x.pair === (d.s || d.o?.s)); if (!m) return;
-        if (!publicFeed && d.e === 'aggTrade') this.lastMsg = Date.now();
-        if (this.stale && d.e === 'aggTrade') {
-          // Back after a gap: refetch candles on the next request so the missing bars fill in.
-          this.stale = false;
-          for (const c of this.cache.values()) c.at = 0;
-        }
         const id = m.inst.id;
         if (d.e === 'aggTrade') {
-          const trade = this.acceptExecution(m, d);
+          const trade = normalizeTrade(d, this.marketType, m.pair);
           if (!trade) return;
+          this.recordExecution(m, trade);
+          this.lastMsg = Date.now();
+          if (this.stale) {
+            this.stale = false;
+            if (this.hasLiveTrade) for (const c of this.cache.values()) c.at = 0;
+            this.hasLiveTrade = true;
+          }
           if (!m.lastExecution || trade.tradeId > m.lastExecution.tradeId) {
             m.lastExecution = trade;
             m.last = trade.price;
