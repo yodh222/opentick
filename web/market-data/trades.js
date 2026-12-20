@@ -29,7 +29,12 @@
     };
   }
 
-  const api = { marketId, normalizeTrade, positiveDecimal };
+  function normalizeSpotExecution(data, symbol, now = Date.now()) {
+    if (data?.e !== 'trade' || data.s !== symbol) return null;
+    return normalizeTrade({ ...data, e: 'aggTrade', a: data.t }, 'spot', symbol, now);
+  }
+
+  const api = { marketId, normalizeTrade, normalizeSpotExecution, positiveDecimal };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.OTTrades = api;
 })(typeof window !== 'undefined' ? window : globalThis);

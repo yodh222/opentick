@@ -10,7 +10,7 @@
   'use strict';
 
   const isNode = typeof module !== 'undefined' && module.exports;
-  const { marketId, normalizeTrade } = isNode ? require('./market-data/trades.js') : root.OTTrades;
+  const { marketId, normalizeTrade, normalizeSpotExecution } = isNode ? require('./market-data/trades.js') : root.OTTrades;
   const { TradeStore } = isNode ? require('./market-data/trade-store.js') : root.OTTradeStore;
   const { Footprint, candleStart, klineDelta } = isNode ? require('./orderflow/footprint.js') : root.OTFootprint;
   const { pageTrades } = isNode ? require('./market-data/history.js') : root.OTHistory;
@@ -917,11 +917,23 @@
       }
       return m.coverage;
     }
-    getTrades(symbol, { minQuantity = 0, minQuote = 0, largeOnly = false, large = 0, unit = 'quote' } = {}) {
-      const rows = this.coverageFor(this.market(symbol)).trades.slice(-1000);
+    getTrades(symbol, { minQuantity = 0, minQuote = 0, largeOnly = false, large = 0, unit = 'quote', raw = false } = {}) {
+      const m = this.market(symbol);
+      const rows = raw ? (m === this.rawMarket ? [...this.rawRows.values()] : []) : this.coverageFor(m).trades.slice(-1000);
       return rows.filter((trade) => trade.quantity >= minQuantity && trade.quoteQuantity >= minQuote
         && (!largeOnly || (unit === 'base' ? trade.quantity : trade.quoteQuantity) >= large))
         .sort((a, b) => b.timestamp - a.timestamp || b.tradeId - a.tradeId).slice(0, 60);
+    }
+    setRawTradeSymbol(symbol) {
+      if (this.marketType !== 'spot' || this.rawMarket?.inst.id === symbol || (!this.rawMarket && symbol == null)) return;
+      if (this.rawMarket) this.rawSubscription('UNSUBSCRIBE');
+      this.rawMarket = symbol == null ? null : this.market(symbol);
+      this.rawRows = new Map();
+      if (this.rawMarket) this.rawSubscription('SUBSCRIBE');
+    }
+    rawSubscription(method) {
+      if (this.ws?.readyState !== 1 || !this.rawMarket) return;
+      this.ws.send(JSON.stringify({ method, params: [`${this.rawMarket.pair.toLowerCase()}@trade`], id: ++this.streamRequestId }));
     }
     watchExecutions(symbol) {
       const m = this.market(symbol);
@@ -1014,7 +1026,11 @@
       const carriesDepth = publicFeed || !this.provider.publicStream;
       if (carriesDepth) { this.depth?.reset(); this.lastBookId = {}; }
       if (!publicFeed) this.openedAt = Date.now();
-      ws.onopen = () => { if (this[slot] === ws && carriesDepth) this.depthSubscription('SUBSCRIBE'); };
+      ws.onopen = () => {
+        if (this[slot] !== ws) return;
+        if (carriesDepth) this.depthSubscription('SUBSCRIBE');
+        if (!publicFeed) this.rawSubscription('SUBSCRIBE');
+      };
       const num = (v) => { const n = Number(v); return Number.isFinite(n) ? n : NaN; };
       ws.onmessage = (ev) => {
         if (this[slot] !== ws || this.closed) return;
@@ -1042,6 +1058,12 @@
             }
           }
           this.lastTrade[id] = trade.timestamp;
+        } else if (d.e === 'trade' && m === this.rawMarket) {
+          const execution = normalizeSpotExecution(d, m.pair);
+          if (execution) {
+            this.rawRows.set(execution.tradeId, execution);
+            if (this.rawRows.size > 1000) this.rawRows.delete(this.rawRows.keys().next().value);
+          }
         } else if (d.e === 'depthUpdate') {
           if (m === this.depthMarket) this.depth.update(d);
         } else if (d.e === '24hrMiniTicker') {

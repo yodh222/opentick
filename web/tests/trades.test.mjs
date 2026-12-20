@@ -44,3 +44,10 @@ test('rejects malformed trades before they can affect sequencing', () => {
   }
   assert.throws(() => normalizeTrade(payload, 'spot', '../BTC', T), RangeError);
 });
+
+test('Spot raw trades use execution ID and cannot enter the aggregate stream normalizer', () => {
+  const raw = { ...payload, e: 'trade', t: 500 };
+  assert.equal(trades.normalizeSpotExecution(raw, 'BTCUSDT', T).tradeId, 500);
+  assert.equal(normalizeTrade(raw, 'spot', 'BTCUSDT', T), null);
+  assert.equal(trades.normalizeSpotExecution(payload, 'BTCUSDT', T), null);
+});
