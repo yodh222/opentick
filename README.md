@@ -4,7 +4,7 @@
 
 **A lightweight, self-hosted, open-source alternative to TradingView, written in Anthropic's [Rattle](https://github.com/anthropics/rattle).**
 
-The whole terminal UI is **130 KB**, 30 days of live data for 4 markets takes **about 8 MB of RAM**, and it has **0 dependencies**.<br>
+The terminal ships as a single HTML file with **0 runtime dependencies**.<br>
 8 timeframes · 8 indicators · 11 drawing tools · price alerts · bar replay · depth of market · paper trading.<br>
 One native binary. No signup, no API keys.
 
@@ -26,8 +26,8 @@ One native binary. No signup, no API keys.
 
 | | |
 |---|---|
-| Terminal UI, chart engine included | **130 KB**, one HTML file compiled into the binary |
-| Market data in memory | **about 8 MB** for 4 markets: 30 days of 1-minute candles plus 2 years of daily |
+| Terminal UI, chart engine included | One generated HTML file embedded in the native binary |
+| Recent executions in memory | Up to 55,000 aggregate trades per active Binance instrument |
 | Runtime dependencies | **0**: no npm, no CDN, no framework, no database |
 | Install steps for users of the binary | **1**: copy one file and run it |
 | Docker image | **`FROM scratch`**: the binary and nothing else |
@@ -36,7 +36,7 @@ One native binary. No signup, no API keys.
 
 ## Why OpenTick
 
-- **Tiny.** The whole terminal UI, chart engine included, is a single ~130 KB HTML file compiled into the binary. Live market state for four symbols is about 8 MB of RAM (30 days of one-minute candles plus two years of daily candles).
+- **Tiny.** The terminal, chart engine and browser order-flow extensions ship together in one generated HTML file.
 - **No dependencies.** No npm, no CDN, no framework, no database. Rattle has no package manager, so the server uses only Rattle's own standard library.
 - **Fast.** On the author's own 32 GB x86-64 Linux machine, the Rattle build ran about 10× faster than Rust.
 - **Checked by a machine.** Rattle proves the code memory-safe down to the x86-64 executable, and the core domain types carry `requires` / `ensures` contracts checked by the AnTT proof assistant.
@@ -62,7 +62,41 @@ The live demo uses real Binance prices. The native binary uses a built-in, repro
 
 Open the **[live demo](https://ritonchain.github.io/opentick/)**. GitHub Pages can't run a native binary, so the page runs [`web/engine.js`](web/engine.js) instead: a line-for-line JavaScript port of the Rattle crates that answers the same API inside your tab.
 
-The demo shows **real BTC, ETH, SOL and XRP prices** (against USDT): candles, live trades, best bid and ask, and the order book come from Binance's free public market data, which needs no API key. Your browser connects to Binance directly, so the demo has no server and costs nothing to run. Trading is always paper trading. If Binance can't be reached from your network, the demo switches to simulated prices. The badge at the top right always says which you're seeing: `LIVE · BINANCE DATA`, `DEMO · SIMULATED DATA` or `LIVE · NATIVE SERVER`. If the Binance stream goes quiet for 15 seconds, the badge shows `LIVE · RECONNECTING…`, prices stop moving your paper account until data flows again, and the stream reconnects on its own.
+The browser connects to public Binance endpoints for BTC, ETH, SOL and XRP against USDT. Use the market selector to choose Spot, USD-M perpetual futures or simulation. The source badge shows the active feed and labels any fallback to simulation. All orders are paper trades. On a stale trade feed, the app freezes its paper-account marks and reconnects.
+
+## Order Flow Terminal
+
+- **Chart.** Use **Order flow** to select candlesticks, executed sell × buy, footprint delta or footprint volume. Set automatic or manual tick grouping, units, colors, imbalance and stack thresholds, or enable per-candle POC.
+- **Indicators.** Toggle volume delta, CVD, and visible-range, UTC-session or fixed-date volume profiles with POC, VAH and VAL. CVD supports available history, a UTC date anchor, and daily UTC on daily or shorter bars.
+- **Tape and depth.** Filter aggregate trades by quantity or notional, highlight large executions, or switch Spot Tape to individual executions. The Depth panel shows synchronized resting liquidity. The opt-in heatmap begins as synchronized depth is collected in the current tab.
+- **Futures.** USD-M uses the same chart and indicator controls with separate execution history. Its Futures tab shows mark price, funding, current open interest, recent 5-minute open interest history and Binance's sampled liquidation feed.
+- **History.** Use **Load earlier executions** for up to three pages per request, or enable loading while panning. Closed klines supply candle-level delta. Footprint, profile and imbalances start where actual execution coverage starts. The source badge and chart annotations expose stale, partial and missing data.
+
+### Run on Windows
+
+Install Git, Node.js 22 or later, and Python 3. Then run these commands from the repository root. The development server listens on loopback.
+
+```powershell
+node tools/dev-server.mjs 8080 --data=binance-spot
+# Other browser data sources
+node tools/dev-server.mjs 8080 --data=binance-futures
+node tools/dev-server.mjs 8080 --data=simulated
+
+# Rebuild both single-file HTML distributions and run offline tests
+python tools/build_html.py
+node web/engine.test.mjs
+node --test web/tests/*.test.mjs
+```
+
+Open [the local terminal](http://127.0.0.1:8080). The server without a data flag serves the original simulated HTTP API and simulated UI. The explicit data flags select browser-local backends. Changing the market reloads the page and starts a fresh in-memory paper account and replay session. Market-specific preferences and recent stored executions remain available.
+
+### Storage and troubleshooting
+
+The browser keeps recent aggregate trades in bounded memory and periodically stores up to 5,000 from the past 24 hours per market in IndexedDB. The native browser storage manager can clear `opentick-executions`. Chart preferences persist in localStorage. Heatmap observations remain in the tab for the selected 1-, 5- or 15-minute duration.
+
+If the source badge says Binance is unavailable, switch to **Simulation** for offline charts or reselect the intended live source once network access returns. Gaps may remain after throttling or an incomplete history response. The chart continues to show available executions with partial coverage. Higher timeframe footprints may contain only a small fraction of the candle's executions. Bar replay continues to support the original chart and indicators.
+
+The native Rattle binary continues to serve the original API and synthetic provider. The browser enables execution-derived controls for Binance browser backends. Read the [architecture](docs/ORDERFLOW_ARCHITECTURE.md), [market data contracts](docs/MARKET_DATA.md), [calculation rules](docs/ORDERFLOW_CALCULATIONS.md), and [testing instructions and measurements](docs/TESTING.md).
 
 ## Run it natively
 
@@ -153,7 +187,7 @@ docs/             GitHub Pages demo
 
 **Threads.** A ticker thread moves every market twice a second. Each tick extends the candles, marks the paper account to market (filling orders, triggering SL/TP and liquidating below maintenance margin), checks alerts and advances replays. A replay remembers the time of its bar, so it stays on that bar as history grows or old history is trimmed. Each HTTP connection gets its own thread, up to 64. All state sits behind one `Mutex`, so there is no lock ordering to get wrong; live streams build each update under the lock and write it to the socket after releasing it, so a slow client never holds anyone up.
 
-**The UI.** [`web/terminal.src.html`](web/terminal.src.html) is plain HTML, CSS and a canvas chart. `python3 tools/build_html.py` inlines the engine and writes it to `crates/server/src/assets/terminal.html`, which the server embeds with `include_str!`, and to `docs/index.html`, the demo. To work on the UI without building Rattle, run `node tools/dev-server.mjs` and open http://127.0.0.1:8080. It serves the same API from the browser engine and labels itself `LIVE · DEV SERVER`.
+**The UI.** [`web/terminal.src.html`](web/terminal.src.html) is plain HTML, CSS and a canvas chart. `python3 tools/build_html.py` inlines the modules in [`web/browser-scripts.json`](web/browser-scripts.json) and writes identical content to `crates/server/src/assets/terminal.html` and `docs/index.html`. The native server embeds the former with `include_str!`. The development server reads the same script manifest directly.
 
 ## HTTP API
 
