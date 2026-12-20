@@ -44,6 +44,14 @@ header::-webkit-scrollbar{display:none}
 .ind-menu{min-width:270px;padding:8px}
 .ind-menu label{display:flex;align-items:center;gap:8px;padding:5px 4px;cursor:pointer}
 .ind-menu input[type=number]{width:52px;background:var(--bg);border:1px solid var(--border);border-radius:4px;padding:2px 4px;margin-left:auto}
+#flowMenu{max-height:calc(100dvh - 70px);overflow:auto}
+.tape-settings{display:grid;gap:6px;padding:8px}
+.tape-settings label{display:flex;justify-content:space-between;gap:6px}
+.tape-settings input[type=number]{width:82px}
+.tape-settings input,.tape-settings select,#flowMenu select,#flowMenu input[type=date]{background:var(--bg);border:1px solid var(--border);border-radius:4px}
+.tape-grid{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:3px;padding:4px 6px;font-size:10px}
+.tape-grid span{text-align:right;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tape-grid.large{background:#eab66020}
 .swatch{width:10px;height:10px;border-radius:2px;display:inline-block}
 /* main */
 main{display:grid;grid-template-columns:44px minmax(0,1fr) 300px;min-height:0}
@@ -209,6 +217,7 @@ footer{background:var(--panel);border-top:1px solid var(--border);display:flex;f
   <aside class="side">
     <div class="tabs" id="sideTabs">
       <button data-p="ticket" class="on">Order</button><button data-p="domPane">Depth</button><button data-p="watch">Watchlist</button>
+      <button id="tapeTab" data-p="tapePane" hidden>Tape</button>
     </div>
     <div class="pane on" id="ticket">
       <div class="ticket">
@@ -247,6 +256,19 @@ footer{background:var(--panel);border-top:1px solid var(--border);display:flex;f
       </div>
     </div>
     <div class="pane" id="domPane"><div class="dom" id="dom"></div></div>
+    <div class="pane" id="tapePane">
+      <div class="tape-settings">
+        <b id="tapeMarket"></b>
+        <label>Minimum quantity <input id="tapeQty" type="number" min="0" max="1000000000" step="any"></label>
+        <label>Minimum notional <input id="tapeQuote" type="number" min="0" max="1000000000" step="any"></label>
+        <label>Large trade threshold <input id="tapeLarge" type="number" min="0" max="1000000000" step="any"></label>
+        <label>Threshold unit <select id="tapeUnit"><option value="quote">Quote value</option><option value="base">Quantity</option></select></label>
+        <label>Large trades only <input id="tapeOnly" type="checkbox"></label>
+        <button class="hbtn" id="tapePause" type="button">Pause tape</button>
+      </div>
+      <div class="tape-grid muted"><span>Time</span><span>Price</span><span>Qty</span><span>Notional</span><span>Side</span></div>
+      <div id="tapeRows"></div>
+    </div>
     <div class="pane watch" id="watch"></div>
   </aside>
 </main>
@@ -324,6 +346,7 @@ S.be = await OT.connect();
 const live = S.be.source === 'binance';
 const flowSupported = typeof S.be.getFootprint === 'function';
 $('flowControls').hidden = !flowSupported;
+$('tapeTab').hidden = !flowSupported;
 $('mode').textContent = S.be.kind === 'server' ? (S.be.server === 'dev' ? 'LIVE · DEV SERVER' : 'LIVE · NATIVE SERVER') : live ? 'LIVE · BINANCE DATA' : 'DEMO · SIMULATED DATA';
 $('mode').classList.toggle('live', S.be.kind === 'server' || live);
 $('mode').title = S.be.kind === 'server' ? 'Connected to the OpenTick binary'
@@ -364,7 +387,7 @@ function selectSymbol(id) {
   $('symMenu').classList.remove('open'); syncHeader(); renderQuotes(); loadCandles();
   if ($('domPane').classList.contains('on')) loadDom();
   loadReplay(); loadAlerts(); renderWatch(); renderTicket();
-  if (flowSupported) S.be.watchExecutions(id);
+  if (flowSupported) { S.be.watchExecutions(id); if ($('tapePane').classList.contains('on')) syncTape(); }
 }
 const flowOn = () => flowSupported && S.replay.state === 'off';
 function flowSettings() {
@@ -1001,10 +1024,58 @@ function renderReplay() {
 const sideTabs = (id, p) => { for (const b of $(id).children) b.classList.toggle('on', b.dataset.p === p); };
 function showSide(p) {
   sideTabs('sideTabs', p);
-  for (const id of ['ticket', 'domPane', 'watch']) $(id).classList.toggle('on', id === p);
+  for (const id of ['ticket', 'domPane', 'watch', 'tapePane']) $(id).classList.toggle('on', id === p);
   if (p !== 'domPane') S.be.setDepthSymbol?.(null);
 }
-$('sideTabs').onclick = (e) => { const p = e.target.dataset.p; if (p) { showSide(p); if (p === 'domPane') loadDom(); if (p === 'watch') renderWatch(); } };
+$('sideTabs').onclick = (e) => {
+  const p = e.target.dataset.p;
+  if (!p) return;
+  showSide(p);
+  if (p === 'domPane') loadDom();
+  if (p === 'watch') renderWatch();
+  if (p === 'tapePane') syncTape();
+};
+
+let tapePaused = false, tapeHtml = '';
+const tapeKey = () => `tape.${S.be.marketType || 'spot'}.${inst().symbol}`;
+function syncTape() {
+  const config = store.get(tapeKey(), {});
+  $('tapeMarket').textContent = `${inst().symbol} · aggregate trades`;
+  $('tapeQty').value = config.minQuantity || 0;
+  $('tapeQuote').value = config.minQuote || 0;
+  $('tapeLarge').value = config.large ?? 100000;
+  $('tapeUnit').value = config.unit || 'quote';
+  $('tapeOnly').checked = !!config.largeOnly;
+  $('tapeRows').replaceChildren();
+  tapeHtml = '';
+  renderTape();
+}
+function tapeConfig() {
+  return { minQuantity: +$('tapeQty').value, minQuote: +$('tapeQuote').value, large: +$('tapeLarge').value,
+    largeOnly: $('tapeOnly').checked, unit: $('tapeUnit').value };
+}
+for (const key of ['tapeQty', 'tapeQuote', 'tapeLarge', 'tapeOnly', 'tapeUnit']) $(key).onchange = (event) => {
+  if (!event.target.validity.valid) return;
+  store.set(tapeKey(), tapeConfig());
+  renderTape();
+};
+$('tapePause').onclick = () => {
+  tapePaused = !tapePaused;
+  $('tapePause').textContent = tapePaused ? 'Resume tape' : 'Pause tape';
+  renderTape();
+};
+function renderTape() {
+  if (tapePaused || !$('tapePane').classList.contains('on') || !flowSupported) return;
+  const config = tapeConfig(), rows = S.be.getTrades(S.symbol, config);
+  const html = rows.map((trade) => {
+    const over = (config.unit === 'base' ? trade.quantity : trade.quoteQuantity) >= config.large;
+    const cls = trade.side === 'BUY' ? 'up' : 'down';
+    const time = new Date(trade.timestamp).toLocaleTimeString();
+    return `<div class="tape-grid mono ${cls}${over ? ' large' : ''}">
+      <span>${time}</span><span>${fp(trade.price)}</span><span>${fq(trade.quantity)}</span><span>${fp(trade.quoteQuantity, 2)}</span><span>${trade.side}</span></div>`;
+  }).join('') || '<div class="tape-settings muted">No aggregate trades match the filters.</div>';
+  if (html !== tapeHtml) { tapeHtml = html; $('tapeRows').innerHTML = html; }
+}
 $('tkBuy').onclick = () => { S.side = 'LONG'; renderTicket(); };
 $('tkSell').onclick = () => { S.side = 'SHORT'; renderTicket(); };
 $('tkKinds').onclick = (e) => { const k = e.target.dataset.k; if (k) { S.kind = k; const q = S.quotes[S.symbol] || {}, d = decimals(inst().tick);
@@ -1148,6 +1219,7 @@ S.be.subscribe((p) => {
   renderQuotes(); draw();
 });
 setInterval(loadCandles, 2000);
+setInterval(renderTape, 500);
 setInterval(() => { if ($('domPane').classList.contains('on')) loadDom(); }, 1000);
 setInterval(() => { loadAccount(); if ($('watch').classList.contains('on')) renderWatch(); }, 2000);
 setInterval(() => { if (S.replay.state !== 'off') loadReplay(); }, 1000);

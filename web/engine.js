@@ -913,6 +913,12 @@
       }
       return m.coverage;
     }
+    getTrades(symbol, { minQuantity = 0, minQuote = 0, largeOnly = false, large = 0, unit = 'quote' } = {}) {
+      const rows = this.coverageFor(this.market(symbol)).trades.slice(-1000);
+      return rows.filter((trade) => trade.quantity >= minQuantity && trade.quoteQuantity >= minQuote
+        && (!largeOnly || (unit === 'base' ? trade.quantity : trade.quoteQuantity) >= large))
+        .sort((a, b) => b.timestamp - a.timestamp || b.tradeId - a.tradeId).slice(0, 60);
+    }
     watchExecutions(symbol) {
       const m = this.market(symbol);
       this.executionMarket = m;
