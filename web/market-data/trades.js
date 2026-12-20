@@ -24,7 +24,7 @@
     const price = +data.p, quantity = +data.q;
     return {
       exchange: 'binance', marketType: type, marketId: id, symbol, tradeId: data.a,
-      timestamp: data.T, price, priceText: data.p, quantity, quoteQuantity: price * quantity,
+      timestamp: data.T, price, priceText: data.p, quantity, quantityText: data.q, quoteQuantity: price * quantity,
       side: data.m ? 'SELL' : 'BUY', isBuyerMaker: data.m,
     };
   }

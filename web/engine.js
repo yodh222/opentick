@@ -13,6 +13,8 @@
   const { marketId, normalizeTrade } = isNode ? require('./market-data/trades.js') : root.OTTrades;
   const { TradeStore } = isNode ? require('./market-data/trade-store.js') : root.OTTradeStore;
   const { Footprint, candleStart, klineDelta } = isNode ? require('./orderflow/footprint.js') : root.OTFootprint;
+  const { pageTrades } = isNode ? require('./market-data/history.js') : root.OTHistory;
+  const { TradeCache } = isNode ? require('./storage/trade-cache.js') : root.OTTradeCache;
 
   const SCALE = 1000000;
   const INITIAL_EQUITY_MICRO = 100000000000;
@@ -773,6 +775,8 @@
       this.fetchImpl = opts.fetch || ((...a) => fetch(...a));
       this.WS = opts.WebSocket || (typeof WebSocket !== 'undefined' ? WebSocket : null);
       this.cache = new Map(); this.inflight = new Map();
+      this.tradeCache = new TradeCache(opts.indexedDB || root.indexedDB);
+      this.requests = new Set();
       this.book = {}; this.change = {}; this.lastTrade = {}; this.bookCache = {};
       this.lastBookId = {}; this.stale = false; this.lastMsg = 0;
       for (const m of this.markets) {
@@ -790,12 +794,19 @@
     }
     async getJson(path, timeoutMs = 8000) {
       const ctl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      if (ctl) this.requests.add(ctl);
       const timer = ctl ? setTimeout(() => ctl.abort(), timeoutMs) : null;
       try {
         const res = await this.fetchImpl(BINANCE_REST + path, ctl ? { signal: ctl.signal } : undefined);
-        if (!res.ok) throw new Error(`Binance HTTP ${res.status}`);
+        if (!res.ok) {
+          if (res.status === 429 || res.status === 418) {
+            const retry = Number(res.headers?.get('retry-after'));
+            this.historyRetryAt = Date.now() + Math.max(res.status === 418 ? 300000 : 60000, (retry || 0) * 1000);
+          }
+          throw new Error(`Binance HTTP ${res.status}`);
+        }
         return await res.json();
-      } finally { if (timer) clearTimeout(timer); }
+      } finally { if (timer) clearTimeout(timer); this.requests.delete(ctl); }
     }
     async start(timeoutMs) {
       // One-minute candles for every symbol; if this fails the caller falls back to simulated data.
@@ -830,6 +841,7 @@
       this.openStream();
       this.timer = setInterval(() => this.tick(Date.now()), 500);
       this.watchdog = setInterval(() => this.checkFeed(Date.now()), 5000);
+      this.tradeMaintenance = setInterval(() => this.maintainTrades(), 15000);
     }
     // Marks the feed stale and reopens the socket when Binance has gone quiet.
     checkFeed(nowMs) {
@@ -885,13 +897,65 @@
     getFootprint(symbol, tf, ticks) {
       const m = this.market(symbol), store = m.trades;
       const key = `${store.marketId}|${tf}|${ticks}`;
-      const coverage = store.read();
       if (this.activeFootprint?.key !== key || this.activeFootprint.floor !== store.floor) {
         const chart = new Footprint(store.marketId, tf, m.tickText, ticks);
-        for (const trade of coverage.trades) chart.add(trade);
+        for (const trade of store.read().trades) chart.add(trade);
         this.activeFootprint = { key, floor: store.floor, chart };
       }
-      return { chart: this.activeFootprint.chart, coverage };
+      return { chart: this.activeFootprint.chart, coverage: this.coverageFor(m) };
+    }
+    coverageFor(m) {
+      const now = Date.now();
+      if (!m.coverage || m.coverage.floor !== m.trades.floor || now - m.coverage.at >= 500) {
+        m.coverage = { ...m.trades.read(), at: now, floor: m.trades.floor };
+      }
+      return m.coverage;
+    }
+    watchExecutions(symbol) {
+      const m = this.market(symbol);
+      this.executionMarket = m;
+      if (!m.historyReady) {
+        m.historyReady = this.tradeCache.read(m.trades.marketId).then((rows) => {
+          for (const row of rows) this.acceptExecution(m, row);
+          if (!this.closed) return this.fetchTradeHistory(m, {});
+        }).catch(() => { /* Stream data remains available if the initial request fails. */ });
+      }
+      return m.historyReady;
+    }
+    async loadOlderTrades(symbol) {
+      const m = this.market(symbol);
+      await this.watchExecutions(symbol);
+      const first = m.trades.read().trades[0]?.tradeId;
+      if (first == null) return this.fetchTradeHistory(m, {});
+      if (m.trades.floor >= 0 || first === 0) return 0;
+      return this.fetchTradeHistory(m, { fromId: Math.max(0, first - 1000), toId: first - 1 });
+    }
+    async fetchTradeHistory(m, query) {
+      if (this.closed || Date.now() < this.historyRetryAt) throw new Error('Binance history is temporarily paused');
+      if (m.historyRequest) return m.historyRequest;
+      m.historyRequest = pageTrades((fromId, limit) => {
+        const from = fromId == null ? '' : `&fromId=${fromId}`;
+        return this.getJson(`/api/v3/aggTrades?symbol=${m.pair}&limit=${limit}${from}`);
+      }, (row) => this.acceptExecution(m, row), query).finally(() => { m.historyRequest = null; });
+      return m.historyRequest;
+    }
+    acceptExecution(m, raw) {
+      const trade = normalizeTrade(raw, 'spot', m.pair);
+      if (this.closed || !m.trades.add(trade)) return null;
+      if (this.activeFootprint?.chart.marketId === trade.marketId) this.activeFootprint.chart.add(trade);
+      return trade;
+    }
+    maintainTrades() {
+      for (const m of this.markets) {
+        if (m.trades.revision !== (m.savedRevision || 0)) {
+          m.savedRevision = m.trades.revision;
+          void this.tradeCache.write(m.trades.marketId, m.trades.read().trades);
+        }
+      }
+      const m = this.executionMarket;
+      if (!m || this.stale || Date.now() < this.historyRetryAt) return;
+      const gap = m.trades.read().gaps.at(-1);
+      if (gap) void this.fetchTradeHistory(m, { ...gap, pages: 2 }).catch(() => {});
     }
     async dom(sym, levels = 12) {
       const m = this.market(sym), want = Math.min(50, Math.max(1, levels));
@@ -930,10 +994,10 @@
         }
         const id = m.inst.id;
         if (d.e === 'aggTrade') {
-          const trade = normalizeTrade(d, 'spot', m.pair);
-          if (!m.trades.add(trade)) return;
-          if (this.activeFootprint?.chart.marketId === trade.marketId) this.activeFootprint.chart.add(trade);
-          if (m.trades.latest === trade) {
+          const trade = this.acceptExecution(m, d);
+          if (!trade) return;
+          if (m.lastLiveId == null || trade.tradeId > m.lastLiveId) {
+            m.lastLiveId = trade.tradeId;
             m.last = trade.price;
             for (const tf of Object.keys(TF_SECS)) {
               const entry = this.cache.get(`${id}|${tf}`);
@@ -974,7 +1038,8 @@
     }
     close() {
       this.closed = true;
-      clearInterval(this.timer); clearInterval(this.watchdog); clearTimeout(this.reconnect);
+      clearInterval(this.timer); clearInterval(this.watchdog); clearInterval(this.tradeMaintenance); clearTimeout(this.reconnect);
+      for (const request of this.requests) request.abort();
       if (this.ws) try { this.ws.close(); } catch (_) { /* already closed */ }
     }
   }

@@ -291,7 +291,7 @@ footer{background:var(--panel);border-top:1px solid var(--border);display:flex;f
     const price = +data.p, quantity = +data.q;
     return {
       exchange: 'binance', marketType: type, marketId: id, symbol, tradeId: data.a,
-      timestamp: data.T, price, priceText: data.p, quantity, quoteQuantity: price * quantity,
+      timestamp: data.T, price, priceText: data.p, quantity, quantityText: data.q, quoteQuantity: price * quantity,
       side: data.m ? 'SELL' : 'BUY', isBuyerMaker: data.m,
     };
   }
@@ -353,6 +353,92 @@ footer{background:var(--panel);border-top:1px solid var(--border);display:flex;f
   const api = { TradeStore };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.OTTradeStore = api;
+})(typeof window !== 'undefined' ? window : globalThis);
+
+(function (root) {
+  'use strict';
+
+  async function pageTrades(fetchPage, accept, { fromId, toId, pages = 1 } = {}) {
+    let cursor = fromId, added = 0;
+    for (let index = 0; index < pages; index++) {
+      const limit = toId == null ? 1000 : Math.min(1000, toId - cursor + 1);
+      if (limit < 1) break;
+      const batch = await fetchPage(cursor, limit);
+      if (!Array.isArray(batch) || batch.length > limit) throw new Error('Invalid Binance trade page');
+      let next = cursor;
+      for (const row of batch) {
+        if (!Number.isSafeInteger(row?.a) || (cursor != null && row.a < cursor)
+            || (toId != null && row.a > toId)) continue;
+        if (accept(row)) added++;
+        next = Math.max(next ?? 0, row.a + 1);
+      }
+      if (next === cursor || batch.length < limit || cursor == null) break;
+      cursor = next;
+    }
+    return added;
+  }
+
+  if (typeof module !== 'undefined' && module.exports) module.exports = { pageTrades };
+  else root.OTHistory = { pageTrades };
+})(typeof window !== 'undefined' ? window : globalThis);
+
+(function (root) {
+  'use strict';
+
+  const RETENTION_MS = 24 * 60 * 60 * 1000;
+  const LIMIT = 5000;
+
+  class TradeCache {
+    constructor(indexedDB) {
+      this.db = new Promise((resolve) => {
+        if (!indexedDB) return resolve(null);
+        const request = indexedDB.open('opentick-executions', 1);
+        request.onupgradeneeded = () => request.result.createObjectStore('markets');
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = request.onblocked = () => resolve(null);
+      }).catch(() => null);
+    }
+
+    async read(market) {
+      try {
+        const db = await this.db;
+        if (!db) return [];
+        const request = db.transaction('markets').objectStore('markets').get(market);
+        return await new Promise((resolve, reject) => {
+          request.onsuccess = () => resolve((request.result || []).filter((row) => row.T >= Date.now() - RETENTION_MS));
+          request.onerror = () => reject(request.error);
+        });
+      } catch (_) { return []; }
+    }
+
+    async write(market, trades) {
+      try {
+        const db = await this.db;
+        if (!db) return;
+        const rows = trades.slice(-LIMIT).filter((trade) => trade.timestamp >= Date.now() - RETENTION_MS)
+          .map((trade) => ({ a: trade.tradeId, T: trade.timestamp, p: trade.priceText,
+            q: trade.quantityText, m: trade.isBuyerMaker }));
+        await new Promise((resolve, reject) => {
+          const tx = db.transaction('markets', 'readwrite');
+          const store = tx.objectStore('markets');
+          // Merge concurrent tab writes before trimming so an older tab cannot
+          // replace the retained tail with a stale snapshot.
+          const request = store.get(market);
+          request.onsuccess = () => {
+            const merged = new Map([...(request.result || []), ...rows].map((row) => [row.a, row]));
+            const keep = [...merged.values()].filter((row) => row.T >= Date.now() - RETENTION_MS)
+              .sort((a, b) => a.a - b.a).slice(-LIMIT);
+            store.put(keep, market);
+          };
+          tx.oncomplete = resolve;
+          tx.onabort = tx.onerror = () => reject(tx.error);
+        });
+      } catch (_) { /* Browser storage is optional. */ }
+    }
+  }
+
+  if (typeof module !== 'undefined' && module.exports) module.exports = { TradeCache };
+  else root.OTTradeCache = { TradeCache };
 })(typeof window !== 'undefined' ? window : globalThis);
 
 (function (root) {
@@ -582,6 +668,8 @@ footer{background:var(--panel);border-top:1px solid var(--border);display:flex;f
   const { marketId, normalizeTrade } = isNode ? require('./market-data/trades.js') : root.OTTrades;
   const { TradeStore } = isNode ? require('./market-data/trade-store.js') : root.OTTradeStore;
   const { Footprint, candleStart, klineDelta } = isNode ? require('./orderflow/footprint.js') : root.OTFootprint;
+  const { pageTrades } = isNode ? require('./market-data/history.js') : root.OTHistory;
+  const { TradeCache } = isNode ? require('./storage/trade-cache.js') : root.OTTradeCache;
 
   const SCALE = 1000000;
   const INITIAL_EQUITY_MICRO = 100000000000;
@@ -1342,6 +1430,8 @@ footer{background:var(--panel);border-top:1px solid var(--border);display:flex;f
       this.fetchImpl = opts.fetch || ((...a) => fetch(...a));
       this.WS = opts.WebSocket || (typeof WebSocket !== 'undefined' ? WebSocket : null);
       this.cache = new Map(); this.inflight = new Map();
+      this.tradeCache = new TradeCache(opts.indexedDB || root.indexedDB);
+      this.requests = new Set();
       this.book = {}; this.change = {}; this.lastTrade = {}; this.bookCache = {};
       this.lastBookId = {}; this.stale = false; this.lastMsg = 0;
       for (const m of this.markets) {
@@ -1359,12 +1449,19 @@ footer{background:var(--panel);border-top:1px solid var(--border);display:flex;f
     }
     async getJson(path, timeoutMs = 8000) {
       const ctl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      if (ctl) this.requests.add(ctl);
       const timer = ctl ? setTimeout(() => ctl.abort(), timeoutMs) : null;
       try {
         const res = await this.fetchImpl(BINANCE_REST + path, ctl ? { signal: ctl.signal } : undefined);
-        if (!res.ok) throw new Error(`Binance HTTP ${res.status}`);
+        if (!res.ok) {
+          if (res.status === 429 || res.status === 418) {
+            const retry = Number(res.headers?.get('retry-after'));
+            this.historyRetryAt = Date.now() + Math.max(res.status === 418 ? 300000 : 60000, (retry || 0) * 1000);
+          }
+          throw new Error(`Binance HTTP ${res.status}`);
+        }
         return await res.json();
-      } finally { if (timer) clearTimeout(timer); }
+      } finally { if (timer) clearTimeout(timer); this.requests.delete(ctl); }
     }
     async start(timeoutMs) {
       // One-minute candles for every symbol; if this fails the caller falls back to simulated data.
@@ -1399,6 +1496,7 @@ footer{background:var(--panel);border-top:1px solid var(--border);display:flex;f
       this.openStream();
       this.timer = setInterval(() => this.tick(Date.now()), 500);
       this.watchdog = setInterval(() => this.checkFeed(Date.now()), 5000);
+      this.tradeMaintenance = setInterval(() => this.maintainTrades(), 15000);
     }
     // Marks the feed stale and reopens the socket when Binance has gone quiet.
     checkFeed(nowMs) {
@@ -1454,13 +1552,65 @@ footer{background:var(--panel);border-top:1px solid var(--border);display:flex;f
     getFootprint(symbol, tf, ticks) {
       const m = this.market(symbol), store = m.trades;
       const key = `${store.marketId}|${tf}|${ticks}`;
-      const coverage = store.read();
       if (this.activeFootprint?.key !== key || this.activeFootprint.floor !== store.floor) {
         const chart = new Footprint(store.marketId, tf, m.tickText, ticks);
-        for (const trade of coverage.trades) chart.add(trade);
+        for (const trade of store.read().trades) chart.add(trade);
         this.activeFootprint = { key, floor: store.floor, chart };
       }
-      return { chart: this.activeFootprint.chart, coverage };
+      return { chart: this.activeFootprint.chart, coverage: this.coverageFor(m) };
+    }
+    coverageFor(m) {
+      const now = Date.now();
+      if (!m.coverage || m.coverage.floor !== m.trades.floor || now - m.coverage.at >= 500) {
+        m.coverage = { ...m.trades.read(), at: now, floor: m.trades.floor };
+      }
+      return m.coverage;
+    }
+    watchExecutions(symbol) {
+      const m = this.market(symbol);
+      this.executionMarket = m;
+      if (!m.historyReady) {
+        m.historyReady = this.tradeCache.read(m.trades.marketId).then((rows) => {
+          for (const row of rows) this.acceptExecution(m, row);
+          if (!this.closed) return this.fetchTradeHistory(m, {});
+        }).catch(() => { /* Stream data remains available if the initial request fails. */ });
+      }
+      return m.historyReady;
+    }
+    async loadOlderTrades(symbol) {
+      const m = this.market(symbol);
+      await this.watchExecutions(symbol);
+      const first = m.trades.read().trades[0]?.tradeId;
+      if (first == null) return this.fetchTradeHistory(m, {});
+      if (m.trades.floor >= 0 || first === 0) return 0;
+      return this.fetchTradeHistory(m, { fromId: Math.max(0, first - 1000), toId: first - 1 });
+    }
+    async fetchTradeHistory(m, query) {
+      if (this.closed || Date.now() < this.historyRetryAt) throw new Error('Binance history is temporarily paused');
+      if (m.historyRequest) return m.historyRequest;
+      m.historyRequest = pageTrades((fromId, limit) => {
+        const from = fromId == null ? '' : `&fromId=${fromId}`;
+        return this.getJson(`/api/v3/aggTrades?symbol=${m.pair}&limit=${limit}${from}`);
+      }, (row) => this.acceptExecution(m, row), query).finally(() => { m.historyRequest = null; });
+      return m.historyRequest;
+    }
+    acceptExecution(m, raw) {
+      const trade = normalizeTrade(raw, 'spot', m.pair);
+      if (this.closed || !m.trades.add(trade)) return null;
+      if (this.activeFootprint?.chart.marketId === trade.marketId) this.activeFootprint.chart.add(trade);
+      return trade;
+    }
+    maintainTrades() {
+      for (const m of this.markets) {
+        if (m.trades.revision !== (m.savedRevision || 0)) {
+          m.savedRevision = m.trades.revision;
+          void this.tradeCache.write(m.trades.marketId, m.trades.read().trades);
+        }
+      }
+      const m = this.executionMarket;
+      if (!m || this.stale || Date.now() < this.historyRetryAt) return;
+      const gap = m.trades.read().gaps.at(-1);
+      if (gap) void this.fetchTradeHistory(m, { ...gap, pages: 2 }).catch(() => {});
     }
     async dom(sym, levels = 12) {
       const m = this.market(sym), want = Math.min(50, Math.max(1, levels));
@@ -1499,10 +1649,10 @@ footer{background:var(--panel);border-top:1px solid var(--border);display:flex;f
         }
         const id = m.inst.id;
         if (d.e === 'aggTrade') {
-          const trade = normalizeTrade(d, 'spot', m.pair);
-          if (!m.trades.add(trade)) return;
-          if (this.activeFootprint?.chart.marketId === trade.marketId) this.activeFootprint.chart.add(trade);
-          if (m.trades.latest === trade) {
+          const trade = this.acceptExecution(m, d);
+          if (!trade) return;
+          if (m.lastLiveId == null || trade.tradeId > m.lastLiveId) {
+            m.lastLiveId = trade.tradeId;
             m.last = trade.price;
             for (const tf of Object.keys(TF_SECS)) {
               const entry = this.cache.get(`${id}|${tf}`);
@@ -1543,7 +1693,8 @@ footer{background:var(--panel);border-top:1px solid var(--border);display:flex;f
     }
     close() {
       this.closed = true;
-      clearInterval(this.timer); clearInterval(this.watchdog); clearTimeout(this.reconnect);
+      clearInterval(this.timer); clearInterval(this.watchdog); clearInterval(this.tradeMaintenance); clearTimeout(this.reconnect);
+      for (const request of this.requests) request.abort();
       if (this.ws) try { this.ws.close(); } catch (_) { /* already closed */ }
     }
   }
@@ -1713,6 +1864,7 @@ function renderIndMenu() {
 function selectSymbol(id) {
   S.symbol = id; store.set('symbol', id); S.view.offset = 0; S.selected = null; S.data = null;
   $('symMenu').classList.remove('open'); syncHeader(); renderQuotes(); loadCandles(); loadDom(); loadReplay(); loadAlerts(); renderWatch(); renderTicket();
+  if (flowSupported) S.be.watchExecutions(id);
 }
 const flowOn = () => flowSupported && S.replay.state === 'off';
 function flowSettings() {
@@ -1728,7 +1880,18 @@ function flowSettings() {
     <label>CVD reset ${select('reset', [['history', 'Available history'], ['day', 'Daily UTC'], ['anchor', 'Date (UTC)']])}</label>
     <label>Anchor <input type="date" data-flow="anchor" value="${esc(S.flow.anchor)}"></label>
     ${[['buy', 'Buy'], ['sell', 'Sell'], ['positive', 'Positive delta'], ['negative', 'Negative delta'], ['neutral', 'Neutral']].map(([k, label]) =>
-      `<label>${label} <input type="color" data-flow="${k}" value="${esc(S.flow[k])}"></label>`).join('')}`;
+      `<label>${label} <input type="color" data-flow="${k}" value="${esc(S.flow[k])}"></label>`).join('')}
+    <label><button type="button" id="olderTrades">Load earlier executions</button></label>`;
+  $('olderTrades').onclick = async (event) => {
+    const button = event.currentTarget;
+    button.disabled = true;
+    try {
+      const added = await S.be.loadOlderTrades(S.symbol);
+      toast('Execution history', added ? `Loaded ${added} aggregate trades` : 'No additional rows in the retained range');
+      draw();
+    } catch (error) { toast('Execution history unavailable', error.message, 'warn'); }
+    finally { button.disabled = false; }
+  };
 }
 $('flowBtn').onclick = (event) => {
   event.stopPropagation();
@@ -2450,6 +2613,7 @@ if (!store.get('makerSeen', false)) { $('maker').classList.add('open'); }
 const hideMaker = () => { $('maker').classList.remove('open'); store.set('makerSeen', true); };
 $('makerX').onclick = hideMaker; $('maker').querySelector('a').addEventListener('click', hideMaker);
 syncHeader(); renderQuotes(); renderTicket(); renderWatch(); resize();
+if (flowSupported) S.be.watchExecutions(S.symbol);
 await Promise.all([loadCandles(), loadAccount(), loadAlerts(), loadReplay(), loadDom()]);
 })();
 </script>

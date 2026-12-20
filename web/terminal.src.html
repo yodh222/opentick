@@ -361,6 +361,7 @@ function renderIndMenu() {
 function selectSymbol(id) {
   S.symbol = id; store.set('symbol', id); S.view.offset = 0; S.selected = null; S.data = null;
   $('symMenu').classList.remove('open'); syncHeader(); renderQuotes(); loadCandles(); loadDom(); loadReplay(); loadAlerts(); renderWatch(); renderTicket();
+  if (flowSupported) S.be.watchExecutions(id);
 }
 const flowOn = () => flowSupported && S.replay.state === 'off';
 function flowSettings() {
@@ -376,7 +377,18 @@ function flowSettings() {
     <label>CVD reset ${select('reset', [['history', 'Available history'], ['day', 'Daily UTC'], ['anchor', 'Date (UTC)']])}</label>
     <label>Anchor <input type="date" data-flow="anchor" value="${esc(S.flow.anchor)}"></label>
     ${[['buy', 'Buy'], ['sell', 'Sell'], ['positive', 'Positive delta'], ['negative', 'Negative delta'], ['neutral', 'Neutral']].map(([k, label]) =>
-      `<label>${label} <input type="color" data-flow="${k}" value="${esc(S.flow[k])}"></label>`).join('')}`;
+      `<label>${label} <input type="color" data-flow="${k}" value="${esc(S.flow[k])}"></label>`).join('')}
+    <label><button type="button" id="olderTrades">Load earlier executions</button></label>`;
+  $('olderTrades').onclick = async (event) => {
+    const button = event.currentTarget;
+    button.disabled = true;
+    try {
+      const added = await S.be.loadOlderTrades(S.symbol);
+      toast('Execution history', added ? `Loaded ${added} aggregate trades` : 'No additional rows in the retained range');
+      draw();
+    } catch (error) { toast('Execution history unavailable', error.message, 'warn'); }
+    finally { button.disabled = false; }
+  };
 }
 $('flowBtn').onclick = (event) => {
   event.stopPropagation();
@@ -1098,6 +1110,7 @@ if (!store.get('makerSeen', false)) { $('maker').classList.add('open'); }
 const hideMaker = () => { $('maker').classList.remove('open'); store.set('makerSeen', true); };
 $('makerX').onclick = hideMaker; $('maker').querySelector('a').addEventListener('click', hideMaker);
 syncHeader(); renderQuotes(); renderTicket(); renderWatch(); resize();
+if (flowSupported) S.be.watchExecutions(S.symbol);
 await Promise.all([loadCandles(), loadAccount(), loadAlerts(), loadReplay(), loadDom()]);
 })();
 </script>
