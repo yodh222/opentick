@@ -82,6 +82,36 @@
     ctx.restore();
   }
 
+  function heatmap(ctx, history, { step, min, opacity, palette, x, y, width }) {
+    const colors = palette === 'warm' ? ['#edc662', '#df684e'] : ['#34bfa3', '#a183ef'];
+    ctx.save();
+    for (const sample of history.samples) {
+      const left = x(sample.start), right = x(sample.start + history.step);
+      if (right < 0 || left > width) continue;
+      const bucketed = [sample.bids, sample.asks].map((side) => {
+        const rows = new Map();
+        for (const { p, s } of side) {
+          const key = Math.floor(p / step + 1e-9);
+          rows.set(key, (rows.get(key) || 0) + s);
+        }
+        return rows;
+      });
+      let max = 0;
+      for (const rows of bucketed) for (const size of rows.values()) max = Math.max(max, size);
+      if (!max) continue;
+      bucketed.forEach((rows, side) => {
+        ctx.fillStyle = colors[side];
+        for (const [key, size] of rows) {
+          if (size < min) continue;
+          ctx.globalAlpha = opacity * Math.log1p(size) / Math.log1p(max);
+          const top = y((key + 1) * step);
+          ctx.fillRect(left, top, Math.max(1, right - left), Math.max(1, y(key * step) - top));
+        }
+      });
+    }
+    ctx.restore();
+  }
+
   function indicator(ctx, points, pane, xOf, width, barWidth, kind) {
     const key = kind === 'cvd' ? 'cvd' : 'delta';
     const values = points.map((point) => point?.[key]).filter(Number.isFinite);
@@ -120,5 +150,5 @@
     ctx.restore();
   }
 
-  root.OTFlowRender = { footprint, indicator, profile };
+  root.OTFlowRender = { footprint, indicator, profile, heatmap };
 })(window);

@@ -7,6 +7,7 @@
   "storage/trade-cache.js",
   "orderflow/footprint.js",
   "orderflow/profile.js",
+  "orderflow/heatmap.js",
   "renderers/orderflow.js",
   "engine.js"
 ]

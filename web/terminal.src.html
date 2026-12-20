@@ -324,6 +324,7 @@ const S = {
 const FLOW_DEFAULT = { mode: 'candle', ticks: 0, quote: false, compact: true, labels: true,
   body: false, poc: true, delta: false, cvd: false, reset: 'history', anchor: '',
   profile: 'off', valueArea: 70, rangeStart: '', rangeEnd: '', imbalance: false, ratio: 3, minimum: 0, stack: 3, zero: false,
+  heat: false, heatSeconds: 5, heatRetention: 300, heatTicks: 10, heatMin: 0, heatOpacity: 45, heatPalette: 'cool',
   buy: '#16c784', sell: '#ea3943', positive: '#16c784', negative: '#ea3943', neutral: '#5878ac' };
 for (const k of Object.keys(IND_DEFAULT)) S.ind[k] = Object.assign({}, IND_DEFAULT[k], S.ind[k] || {});
 
@@ -412,6 +413,7 @@ function selectSymbol(id) {
   S.symbol = id; store.set('symbol', id); S.view.offset = 0; S.selected = null; S.data = null;
   $('symMenu').classList.remove('open'); syncHeader(); renderQuotes(); loadCandles();
   if ($('domPane').classList.contains('on')) loadDom();
+  if (flowSupported && S.flow.heat) updateHeatmap();
   loadReplay(); loadAlerts(); renderWatch(); renderTicket();
   if (flowSupported) { S.be.watchExecutions(id); if ($('tapePane').classList.contains('on')) syncTape(); }
   if ($('futuresPane').classList.contains('on')) renderFutures();
@@ -437,6 +439,13 @@ function flowSettings() {
     ${check('imbalance', 'Diagonal and stacked imbalances')}${numeric('ratio', 'Imbalance ratio', 1, 100, 0.1)}
     ${numeric('minimum', 'Minimum executed volume', 0, 1000000000, 'any')}${numeric('stack', 'Stack length', 2, 20)}
     ${check('zero', 'Allow zero comparison')}
+    ${check('heat', 'Resting liquidity heatmap')}
+    <label>Heatmap interval ${select('heatSeconds', [1, 2, 5, 10, 30, 60].map((n) => [n, `${n} s`]))}</label>
+    <label>Heatmap retention ${select('heatRetention', [60, 300, 900].map((n) => [n, `${n / 60} min`]))}</label>
+    ${numeric('heatTicks', 'Heatmap ticks/row', 1, 100000000)}
+    ${numeric('heatMin', 'Minimum resting quantity', 0, 1000000000, 'any')}
+    ${numeric('heatOpacity', 'Heatmap intensity %', 5, 100)}
+    <label>Heatmap palette ${select('heatPalette', [['cool', 'Teal / violet'], ['warm', 'Gold / red']])}</label>
     ${[['buy', 'Buy'], ['sell', 'Sell'], ['positive', 'Positive delta'], ['negative', 'Negative delta'], ['neutral', 'Neutral']].map(([k, label]) =>
       `<label>${label} <input type="color" data-flow="${k}" value="${esc(S.flow[k])}"></label>`).join('')}
     <label><button type="button" id="olderTrades">Load earlier executions</button></label>`;
@@ -461,9 +470,14 @@ document.addEventListener('click', () => $('flowMenu').classList.remove('open'))
 $('flowMenu').onchange = (event) => {
   const input = event.target, key = input.dataset.flow;
   if (!key || !input.validity.valid) return;
-  S.flow[key] = input.type === 'checkbox' ? input.checked : input.type === 'number' ? input.valueAsNumber : input.value;
+  S.flow[key] = input.type === 'checkbox' ? input.checked : input.type === 'number' ? input.valueAsNumber
+    : ['heatSeconds', 'heatRetention'].includes(key) ? +input.value : input.value;
   if (key === 'mode' && S.flow.mode !== 'candle') S.view.barW = Math.max(S.view.barW, 86);
   store.set(flowKey, S.flow);
+  if (key.startsWith('heat')) {
+    if (S.flow.heat) updateHeatmap();
+    else if (!$('domPane').classList.contains('on')) S.be.setDepthSymbol(null);
+  }
   draw();
 };
 function renderQuotes() {
@@ -521,6 +535,18 @@ async function loadDom() {
     const book = await backend.dom(symbol, 14);
     if (S.be === backend && symbol === S.symbol) { S.dom = book; renderDom(); }
   } catch (_) { /* next refresh retries */ }
+}
+let heatState = null;
+function updateHeatmap() {
+  if (!flowSupported || !S.flow.heat) return;
+  const key = `${S.symbol}|${S.flow.heatSeconds}|${S.flow.heatRetention}`;
+  if (heatState?.key !== key) heatState = { key, history: new OTHeatmap.Heatmap(S.flow.heatSeconds, S.flow.heatRetention) };
+  const now = Date.now();
+  S.be.setDepthSymbol(S.symbol);
+  const book = S.be.depth.view(30);
+  if (book.timestamp >= now - 5000) heatState.history.collect(now, book);
+  heatState.history.prune(now);
+  draw();
 }
 async function loadAccount() { try { S.account = await S.be.account(); renderAccount(); draw(); } catch (_) { /* next poll retries */ } }
 async function loadAlerts() { try { S.alerts = await S.be.alertsList(0); renderAlerts(); } catch (_) { /* next poll retries */ } }
@@ -630,6 +656,11 @@ function paint() {
   line(plotW() + 0.5, 0, plotW() + 0.5, H, '#222836'); line(0, H - TIME_H + 0.5, W, H - TIME_H + 0.5, '#222836');
   // volume
   ctx.save(); ctx.beginPath(); ctx.rect(0, main.y, plotW(), main.h); ctx.clip();
+  const heat = flowOn() && S.flow.heat && heatState?.history;
+  if (heat) OTFlowRender.heatmap(ctx, heat, {
+    step: Math.max(1, S.flow.heatTicks) * tick, min: S.flow.heatMin, opacity: S.flow.heatOpacity / 100,
+    palette: S.flow.heatPalette, x: (time) => xOf(idxOfTime(time / 1000)), y: yOf, width: plotW(),
+  });
   const bw = Math.max(1, S.view.barW * 0.7);
   if (S.ind.vol.on) {
     let vmax = 0; for (let i = lo; i <= hi; i++) vmax = Math.max(vmax, b[i].v);
@@ -725,6 +756,13 @@ function paint() {
       ? `Execution gaps: ${info.gaps.length}` : `Executions since ${new Date(info.start).toISOString().slice(0, 19)}Z · open candle partial`;
     ctx.fillStyle = '#c4a675'; ctx.font = '11px ' + mono;
     ctx.fillText(message, 10, main.h - 10, plotW() - 20);
+  }
+  if (flowOn() && S.flow.heat) {
+    ctx.fillStyle = '#9caad0'; ctx.font = '11px ' + mono;
+    ctx.textAlign = 'right';
+    ctx.fillText(heat?.samples.length ? 'Resting depth · blank periods unavailable'
+      : 'Resting depth · awaiting synchronized data', plotW() - 8, main.h - 10);
+    ctx.textAlign = 'left';
   }
 }
 function flowPoints(bars, { chart, coverage }) {
@@ -1054,7 +1092,7 @@ const sideTabs = (id, p) => { for (const b of $(id).children) b.classList.toggle
 function showSide(p) {
   sideTabs('sideTabs', p);
   for (const id of ['ticket', 'domPane', 'watch', 'tapePane', 'futuresPane']) $(id).classList.toggle('on', id === p);
-  if (p !== 'domPane') S.be.setDepthSymbol?.(null);
+  if (p !== 'domPane' && !S.flow.heat) S.be.setDepthSymbol?.(null);
 }
 $('sideTabs').onclick = (e) => {
   const p = e.target.dataset.p;
@@ -1275,6 +1313,7 @@ setInterval(loadCandles, 2000);
 setInterval(renderTape, 500);
 setInterval(renderFutures, 2000);
 setInterval(() => { if ($('domPane').classList.contains('on')) loadDom(); }, 1000);
+setInterval(updateHeatmap, 1000);
 setInterval(() => { loadAccount(); if ($('watch').classList.contains('on')) renderWatch(); }, 2000);
 setInterval(() => { if (S.replay.state !== 'off') loadReplay(); }, 1000);
 
