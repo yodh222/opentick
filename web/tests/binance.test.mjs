@@ -17,7 +17,9 @@ test('USD-M separates routed streams and rejects coin-margined payloads', async 
     const path = new URL(url).pathname;
     const body = path.endsWith('/klines')
       ? [[Math.floor(now / 60000) * 60000, '10', '11', '9', '10', '1']]
-      : path.endsWith('/depth') ? { lastUpdateId: 10, bids: [['10', '1']], asks: [['11', '1']] } : [];
+      : path.endsWith('/depth') ? { lastUpdateId: 10, bids: [['10', '1']], asks: [['11', '1']] }
+        : path.endsWith('/openInterest') ? { openInterest: '110', time: now }
+          : path.endsWith('/openInterestHist') ? [{ sumOpenInterest: '100', timestamp: now - 300000 }] : [];
     return { ok: true, json: async () => body };
   };
   const futures = await engine.FuturesBackend.create({ fetch, WebSocket: Socket });
@@ -33,6 +35,14 @@ test('USD-M separates routed streams and rejects coin-margined payloads', async 
     assert.equal(futures.markets[0].trades.latest.marketId, 'binance:usdm:BTCUSDT');
     await futures.dom(1);
     assert.deepEqual(sockets[1].command.params, ['btcusdt@depth@100ms']);
+    sockets[0].emit({ e: 'markPriceUpdate', s: 'BTCUSDT', p: '12.5', r: '0.0001', T: now + 1000 });
+    const liquidation = { e: 'forceOrder', o: { s: 'BTCUSDT', S: 'SELL', ap: '12.4', z: '2', T: now } };
+    sockets[0].emit(liquidation);
+    sockets[0].emit(liquidation);
+    const metrics = await futures.getFuturesMetrics(1);
+    assert.deepEqual([metrics.markPrice, metrics.funding, metrics.openInterest], [12.5, 0.0001, 110]);
+    assert.equal(metrics.openInterestHistory[0].size, 100);
+    assert.deepEqual(metrics.liquidations, [{ timestamp: now, side: 'SELL', price: 12.4, size: 2 }]);
   } finally { futures.close(); }
   assert.ok(sockets.every((socket) => socket.closed));
 });

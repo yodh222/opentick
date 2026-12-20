@@ -223,6 +223,7 @@ footer{background:var(--panel);border-top:1px solid var(--border);display:flex;f
     <div class="tabs" id="sideTabs">
       <button data-p="ticket" class="on">Order</button><button data-p="domPane">Depth</button><button data-p="watch">Watchlist</button>
       <button id="tapeTab" data-p="tapePane" hidden>Tape</button>
+      <button id="futuresTab" data-p="futuresPane" hidden>Futures</button>
     </div>
     <div class="pane on" id="ticket">
       <div class="ticket">
@@ -273,6 +274,12 @@ footer{background:var(--panel);border-top:1px solid var(--border);display:flex;f
       </div>
       <div class="tape-grid muted"><span>Time</span><span>Price</span><span>Qty</span><span>Notional</span><span>Side</span></div>
       <div id="tapeRows"></div>
+    </div>
+    <div class="pane" id="futuresPane">
+      <div class="tape-settings" id="futuresMetrics"></div>
+      <div class="tape-settings"><b>Public liquidation feed</b><span class="muted">Binance sends at most the latest event per symbol in each 1 s window.</span></div>
+      <div class="tape-grid muted"><span>Time</span><span>Price</span><span>Filled</span><span>Notional</span><span>Side</span></div>
+      <div id="liquidationRows"></div>
     </div>
     <div class="pane watch" id="watch"></div>
   </aside>
@@ -2000,6 +2007,60 @@ footer{background:var(--panel);border-top:1px solid var(--border);display:flex;f
 
   class FuturesBackend extends LiveBackend {
     constructor(opts = {}) { super({ ...opts, provider: USDM }); }
+
+    handleMarketEvent(m, event) {
+      const data = m.derivatives ||= { liquidations: [] };
+      if (event.e === 'markPriceUpdate') {
+        const price = +event.p, rate = +event.r, next = event.T;
+        if (price > 0 && Number.isFinite(rate) && Number.isSafeInteger(next)) {
+          data.markPrice = price;
+          data.funding = rate;
+          data.nextFunding = next;
+        }
+        return true;
+      }
+      if (event.e !== 'forceOrder') return false;
+      const order = event.o;
+      if (!order || !['BUY', 'SELL'].includes(order.S) || !Number.isSafeInteger(order.T)) return true;
+      const price = +order.ap || +order.p, size = +order.z;
+      if (!(price > 0 && Number.isFinite(price) && size > 0 && Number.isFinite(size))) return true;
+      const last = data.liquidations[0];
+      if (last?.timestamp !== order.T || last.side !== order.S || last.price !== price || last.size !== size) {
+        data.liquidations.unshift({ timestamp: order.T, side: order.S, price, size });
+        if (data.liquidations.length > 40) data.liquidations.pop();
+      }
+      return true;
+    }
+
+    async getFuturesMetrics(symbol) {
+      const m = this.market(symbol);
+      const data = m.derivatives ||= { liquidations: [] };
+      const now = Date.now();
+      if (now >= (data.retryAt || 0) && !(now < this.historyRetryAt)) {
+        data.retryAt = now + 60000;
+        const path = `symbol=${m.pair}`;
+        const [current, history, premium] = await Promise.allSettled([
+          this.getJson(`/fapi/v1/openInterest?${path}`),
+          this.getJson(`/futures/data/openInterestHist?${path}&period=5m&limit=24`),
+          data.markPrice == null ? this.getJson(`/fapi/v1/premiumIndex?${path}`) : null,
+        ]);
+        if (current.status === 'fulfilled' && Number.isFinite(+current.value.openInterest)) {
+          data.openInterest = +current.value.openInterest;
+          data.openInterestAt = current.value.time;
+        }
+        if (history.status === 'fulfilled' && Array.isArray(history.value)) {
+          data.openInterestHistory = history.value.filter((row) => Number.isSafeInteger(row.timestamp)
+            && Number.isFinite(+row.sumOpenInterest)).map((row) => ({ timestamp: row.timestamp, size: +row.sumOpenInterest }));
+        }
+        if (data.markPrice == null && premium.status === 'fulfilled' && premium.value) {
+          const row = premium.value;
+          if (+row.markPrice > 0) data.markPrice = +row.markPrice;
+          if (Number.isFinite(+row.lastFundingRate)) data.funding = +row.lastFundingRate;
+          if (Number.isSafeInteger(row.nextFundingTime)) data.nextFunding = row.nextFundingTime;
+        }
+      }
+      return data;
+    }
   }
 
   // ---------- the remote backend: talks to the native OpenTick server ----------
@@ -2152,6 +2213,7 @@ $('marketMode').onchange = () => {
 const flowSupported = typeof S.be.getFootprint === 'function';
 $('flowControls').hidden = !flowSupported;
 $('tapeTab').hidden = !flowSupported;
+$('futuresTab').hidden = typeof S.be.getFuturesMetrics !== 'function';
 $('mode').textContent = live ? `LIVE · ${marketLabel}` : S.be.kind === 'server'
   ? (S.be.server === 'dev' ? 'DEV · SIMULATED DATA' : 'NATIVE · SIMULATED DATA')
   : S.be.requestedMode.startsWith('binance-') ? 'BINANCE UNAVAILABLE · SIMULATION' : 'DEMO · SIMULATED DATA';
@@ -2195,6 +2257,7 @@ function selectSymbol(id) {
   if ($('domPane').classList.contains('on')) loadDom();
   loadReplay(); loadAlerts(); renderWatch(); renderTicket();
   if (flowSupported) { S.be.watchExecutions(id); if ($('tapePane').classList.contains('on')) syncTape(); }
+  if ($('futuresPane').classList.contains('on')) renderFutures();
 }
 const flowOn = () => flowSupported && S.replay.state === 'off';
 function flowSettings() {
@@ -2833,7 +2896,7 @@ function renderReplay() {
 const sideTabs = (id, p) => { for (const b of $(id).children) b.classList.toggle('on', b.dataset.p === p); };
 function showSide(p) {
   sideTabs('sideTabs', p);
-  for (const id of ['ticket', 'domPane', 'watch', 'tapePane']) $(id).classList.toggle('on', id === p);
+  for (const id of ['ticket', 'domPane', 'watch', 'tapePane', 'futuresPane']) $(id).classList.toggle('on', id === p);
   if (p !== 'domPane') S.be.setDepthSymbol?.(null);
 }
 $('sideTabs').onclick = (e) => {
@@ -2843,7 +2906,31 @@ $('sideTabs').onclick = (e) => {
   if (p === 'domPane') loadDom();
   if (p === 'watch') renderWatch();
   if (p === 'tapePane') syncTape();
+  if (p === 'futuresPane') renderFutures();
 };
+
+let futuresSeq = 0;
+async function renderFutures() {
+  if (!$('futuresPane').classList.contains('on') || !S.be.getFuturesMetrics) return;
+  const symbol = S.symbol, seq = ++futuresSeq;
+  const data = await S.be.getFuturesMetrics(symbol);
+  if (seq !== futuresSeq || symbol !== S.symbol) return;
+  const history = data.openInterestHistory || [];
+  const historyOpen = $('futuresMetrics').querySelector('details')?.open;
+  const dt = (value) => value ? new Date(value).toLocaleString() : '—';
+  $('futuresMetrics').innerHTML = `<b>${esc(inst().symbol)} perpetual</b>
+    <span>Mark price <b>${fp(data.markPrice)}</b></span>
+    <span>Funding rate <b>${Number.isFinite(data.funding) ? (data.funding * 100).toFixed(5) + '%' : '—'}</b></span>
+    <span>Next funding <b>${dt(data.nextFunding)}</b></span>
+    <span>Open interest <b>${fq(data.openInterest)} ${esc(inst().base)}</b></span>
+    <span class="muted">OI observed ${dt(data.openInterestAt)}</span>
+    <details ${historyOpen ? 'open' : ''}><summary>Open interest history · 5 min</summary>
+      ${history.slice().reverse().map((row) => `<div>${dt(row.timestamp)} · ${fq(row.size)}</div>`).join('') || '<div>Unavailable</div>'}</details>`;
+  $('liquidationRows').innerHTML = data.liquidations.map((row) =>
+    `<div class="tape-grid mono ${row.side === 'BUY' ? 'up' : 'down'}"><span>${new Date(row.timestamp).toLocaleTimeString()}</span>
+      <span>${fp(row.price)}</span><span>${fq(row.size)}</span><span>${fp(row.size * row.price, 2)}</span><span>${row.side}</span></div>`)
+    .join('') || '<div class="tape-settings muted">Waiting for public liquidation events.</div>';
+}
 
 let tapePaused = false, tapeHtml = '';
 const tapeKey = () => `tape.${S.be.marketType || 'spot'}.${inst().symbol}`;
@@ -3029,6 +3116,7 @@ S.be.subscribe((p) => {
 });
 setInterval(loadCandles, 2000);
 setInterval(renderTape, 500);
+setInterval(renderFutures, 2000);
 setInterval(() => { if ($('domPane').classList.contains('on')) loadDom(); }, 1000);
 setInterval(() => { loadAccount(); if ($('watch').classList.contains('on')) renderWatch(); }, 2000);
 setInterval(() => { if (S.replay.state !== 'off') loadReplay(); }, 1000);

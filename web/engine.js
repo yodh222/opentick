@@ -1082,6 +1082,60 @@
 
   class FuturesBackend extends LiveBackend {
     constructor(opts = {}) { super({ ...opts, provider: USDM }); }
+
+    handleMarketEvent(m, event) {
+      const data = m.derivatives ||= { liquidations: [] };
+      if (event.e === 'markPriceUpdate') {
+        const price = +event.p, rate = +event.r, next = event.T;
+        if (price > 0 && Number.isFinite(rate) && Number.isSafeInteger(next)) {
+          data.markPrice = price;
+          data.funding = rate;
+          data.nextFunding = next;
+        }
+        return true;
+      }
+      if (event.e !== 'forceOrder') return false;
+      const order = event.o;
+      if (!order || !['BUY', 'SELL'].includes(order.S) || !Number.isSafeInteger(order.T)) return true;
+      const price = +order.ap || +order.p, size = +order.z;
+      if (!(price > 0 && Number.isFinite(price) && size > 0 && Number.isFinite(size))) return true;
+      const last = data.liquidations[0];
+      if (last?.timestamp !== order.T || last.side !== order.S || last.price !== price || last.size !== size) {
+        data.liquidations.unshift({ timestamp: order.T, side: order.S, price, size });
+        if (data.liquidations.length > 40) data.liquidations.pop();
+      }
+      return true;
+    }
+
+    async getFuturesMetrics(symbol) {
+      const m = this.market(symbol);
+      const data = m.derivatives ||= { liquidations: [] };
+      const now = Date.now();
+      if (now >= (data.retryAt || 0) && !(now < this.historyRetryAt)) {
+        data.retryAt = now + 60000;
+        const path = `symbol=${m.pair}`;
+        const [current, history, premium] = await Promise.allSettled([
+          this.getJson(`/fapi/v1/openInterest?${path}`),
+          this.getJson(`/futures/data/openInterestHist?${path}&period=5m&limit=24`),
+          data.markPrice == null ? this.getJson(`/fapi/v1/premiumIndex?${path}`) : null,
+        ]);
+        if (current.status === 'fulfilled' && Number.isFinite(+current.value.openInterest)) {
+          data.openInterest = +current.value.openInterest;
+          data.openInterestAt = current.value.time;
+        }
+        if (history.status === 'fulfilled' && Array.isArray(history.value)) {
+          data.openInterestHistory = history.value.filter((row) => Number.isSafeInteger(row.timestamp)
+            && Number.isFinite(+row.sumOpenInterest)).map((row) => ({ timestamp: row.timestamp, size: +row.sumOpenInterest }));
+        }
+        if (data.markPrice == null && premium.status === 'fulfilled' && premium.value) {
+          const row = premium.value;
+          if (+row.markPrice > 0) data.markPrice = +row.markPrice;
+          if (Number.isFinite(+row.lastFundingRate)) data.funding = +row.lastFundingRate;
+          if (Number.isSafeInteger(row.nextFundingTime)) data.nextFunding = row.nextFundingTime;
+        }
+      }
+      return data;
+    }
   }
 
   // ---------- the remote backend: talks to the native OpenTick server ----------
