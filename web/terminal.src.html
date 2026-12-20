@@ -111,6 +111,19 @@ main{display:grid;grid-template-columns:44px minmax(0,1fr) var(--side-width,300p
 .rail hr{width:24px;border:0;border-top:1px solid var(--border);margin:4px 0}
 .chart-wrap{position:relative;min-width:0;min-height:0;background:var(--bg);touch-action:none}
 #chart{position:absolute;inset:0;width:100%;height:100%;display:block}
+.chart-risk{position:absolute;top:8px;right:82px;z-index:8;display:flex;align-items:center;gap:5px;max-width:calc(100% - 95px);padding:4px;border:1px solid #354052;border-radius:7px;background:#141923f5;box-shadow:0 3px 12px #0005}
+.chart-risk select,.chart-risk button{height:26px;border-radius:4px;padding:0 6px;font-size:10.5px;white-space:nowrap}
+.chart-risk select{min-width:0;background:#101620;border:1px solid #344052;color-scheme:dark}
+.chart-risk button{border:1px solid #3b4656;color:var(--risk-color);font-weight:650}
+.chart-risk button:hover,.chart-risk button[aria-pressed="true"]{background:#293141;border-color:var(--risk-color)}
+.chart-risk button:disabled{opacity:.5}
+[data-protection="sl"]{--risk-color:#fca5a5}
+[data-protection="tp"]{--risk-color:#86efac}
+.risk-hint{position:absolute;top:39px;right:0;width:max-content;max-width:min(340px,75vw);padding:4px 7px;border:1px solid #354052;border-radius:5px;background:#141923f5;color:#d4dde9;font-size:10.5px;pointer-events:none}
+.risk-level{position:absolute;z-index:7;right:82px;transform:translateY(-50%);padding:2px 7px;border:1px solid var(--risk-color);border-radius:4px;background:#141923;color:var(--risk-color);font:600 10.5px var(--mono);cursor:ns-resize;touch-action:none;user-select:none}
+.risk-level[data-protection="tp"]{right:180px}
+.risk-level:hover,.risk-level:focus-visible{background:#293141}
+@media (max-width:600px){.chart-risk{top:35px}}
 .price-auto{position:absolute;right:5px;bottom:3px;padding:2px 9px;border-radius:4px;color:var(--muted);font:10px var(--mono)}
 .price-auto:hover,.price-auto[aria-pressed="true"]{color:var(--text);background:var(--panel2)}
 .float-tools{position:absolute;top:8px;right:84px;display:none;gap:4px;background:var(--panel2);border:1px solid var(--border);border-radius:7px;padding:4px;z-index:5;box-shadow:0 8px 20px #0008}
@@ -266,6 +279,14 @@ footer{position:relative;background:var(--panel);border-top:1px solid var(--bord
   <section class="chart-wrap" id="chartWrap">
     <canvas id="chart"></canvas>
     <button class="price-auto" type="button" id="priceAuto" aria-label="Reset price scale to automatic" aria-pressed="true" title="Price scale: drag or scroll the right axis. Double-click the axis or click Auto to reset.">Auto</button>
+    <div class="chart-risk" id="chartRisk" role="group" aria-label="Paper position protection" hidden>
+      <select id="riskPosition" aria-label="Open paper position"></select>
+      <button id="pickSl" type="button" data-protection="sl" aria-pressed="false">Set SL</button>
+      <button id="pickTp" type="button" data-protection="tp" aria-pressed="false">Set TP</button>
+      <span class="risk-hint" id="riskHint" role="status" hidden></span>
+    </div>
+    <button id="dragSl" class="risk-level" type="button" data-protection="sl" hidden></button>
+    <button id="dragTp" class="risk-level" type="button" data-protection="tp" hidden></button>
     <div class="float-tools" id="floatTools"></div>
     <div class="hint" id="hint"></div>
     <div class="maker" id="maker"><i class="pfp pfp-lg" role="img" aria-label="RitOnchain"></i><div><b>OpenTick is built by @RitOnchain</b><span class="muted">Open source, written in Anthropic's Rattle. Follow for more tools like this.</span></div>
@@ -788,7 +809,14 @@ function updateHeatmap() {
   heatState.history.prune(now);
   draw();
 }
-async function loadAccount() { try { S.account = await S.be.account(); renderAccount(); draw(); } catch (_) { /* next poll retries */ } }
+let accountSeq = 0;
+async function loadAccount() {
+  const seq = ++accountSeq;
+  try {
+    const account = await S.be.account();
+    if (seq === accountSeq) { S.account = account; renderAccount(); draw(); }
+  } catch (_) { /* next poll retries */ }
+}
 async function loadAlerts() { try { S.alerts = await S.be.alertsList(0); renderAlerts(); } catch (_) { /* next poll retries */ } }
 async function loadReplay() { try { S.replay = await S.be.replay(S.symbol); renderReplay(); } catch (_) { /* next poll retries */ } }
 
@@ -877,7 +905,10 @@ function axisTag(y, text, bg, fg = '#fff') {
 function paint() {
   const b = bars();
   ctx.fillStyle = '#0c0e13'; ctx.fillRect(0, 0, W, H);
-  if (!b.length) { ctx.fillStyle = '#4b5366'; ctx.font = '13px system-ui'; ctx.fillText('Loading…', 20, 30); return; }
+  if (!b.length) {
+    for (const id of ['chartRisk', 'dragSl', 'dragTp']) $(id).hidden = true;
+    ctx.fillStyle = '#4b5366'; ctx.font = '13px system-ui'; ctx.fillText('Loading…', 20, 30); return;
+  }
   S.view.offset = clampTimeOffset(S.view.offset);
   const mono = getComputedStyle(document.body).getPropertyValue('--mono');
   const [lo, hi] = visibleRange();
@@ -1113,18 +1144,151 @@ function paintSub(p, lo, hi, mono) {
   ctx.textBaseline = 'middle'; ctx.fillStyle = '#7d8698';
   for (const v of p.key === 'rsi' || p.key === 'stoch' ? [p.key === 'rsi' ? 70 : 80, p.key === 'rsi' ? 30 : 20] : [mx, mn]) ctx.fillText(v.toFixed(Math.abs(v) < 10 ? 2 : 0), plotW() + 6, yv(v));
 }
+const PROTECTION_FIELDS = [['sl', 'pickSl', 'dragSl'], ['tp', 'pickTp', 'dragTp']];
+const protectionSaves = new Set();
+let protectionEdit = null, protectionOptions = '';
+const paperPosition = (id) => S.account?.positions.find((position) => position.id === id);
+
+async function savePositionProtection(id, changes) {
+  const position = paperPosition(id);
+  if (!position) throw new Error('The paper position is no longer open.');
+  if (protectionSaves.has(id)) throw new Error('The previous update is still saving.');
+  const tick = S.instruments.find((i) => i.id === position.symbolId)?.tick;
+  const sl = changes.sl === undefined ? position.sl : snap(changes.sl, tick);
+  const tp = changes.tp === undefined ? position.tp : snap(changes.tp, tick);
+  if (sl === position.sl && tp === position.tp) return;
+  protectionSaves.add(id);
+  draw();
+  try {
+    await S.be.modifyPosition(id, sl, tp);
+    const current = paperPosition(id);
+    if (current) Object.assign(current, { sl, tp });
+    await loadAccount();
+    toast('Paper position updated', 'Stop loss and take profit saved');
+  } finally {
+    protectionSaves.delete(id);
+    draw();
+  }
+}
+
+function protectionPrice(event, edit) {
+  const position = paperPosition(edit.id);
+  const point = chartPoint(event);
+  if (!position || position.symbolId !== S.symbol || S.replay.state !== 'off'
+      || point.y < yScale.top || point.y >= yScale.top + yScale.h || point.x < 0 || point.x > plotW()) return null;
+  const price = snap(pOfY(point.y), inst().tick);
+  const below = (position.side === 'LONG') === (edit.field === 'sl');
+  return { price, valid: price > 0 && (below ? price < position.mark : price > position.mark),
+    rule: `${edit.field.toUpperCase()} must be ${below ? 'below' : 'above'} the mark` };
+}
+
+async function applyChartProtection(edit, candidate) {
+  if (!candidate?.valid) return;
+  try { await savePositionProtection(edit.id, { [edit.field]: candidate.price }); }
+  catch (error) { toast('Could not update paper position', error.message, 'err'); }
+}
+
+function beginProtectionPlacement(field) {
+  const id = +$('riskPosition').value;
+  if (!paperPosition(id) || protectionSaves.has(id) || S.replay.state !== 'off') return;
+  protectionEdit = protectionEdit?.mode === 'place' && protectionEdit.field === field
+    ? null : { id, field, mode: 'place', candidate: null };
+  draw();
+}
+
+$('riskPosition').onchange = () => { protectionEdit = null; draw(); };
+for (const [field, pick, handleId] of PROTECTION_FIELDS) {
+  $(pick).onclick = () => beginProtectionPlacement(field);
+  const handle = $(handleId);
+  handle.onclick = (event) => { if (event.detail === 0) beginProtectionPlacement(field); };
+  handle.onpointerdown = (event) => {
+    const id = +$('riskPosition').value;
+    if (event.button !== 0 || protectionSaves.has(id) || !paperPosition(id)) return;
+    event.preventDefault();
+    handle.setPointerCapture(event.pointerId);
+    protectionEdit = { id, field, mode: 'drag', pointer: event.pointerId, startY: event.clientY, candidate: null };
+  };
+  handle.onpointermove = (event) => {
+    const edit = protectionEdit;
+    if (edit?.pointer !== event.pointerId || Math.abs(event.clientY - edit.startY) < 3 && !edit.moved) return;
+    edit.moved = true;
+    edit.candidate = protectionPrice(event, edit);
+    draw();
+  };
+  handle.onpointerup = (event) => {
+    const edit = protectionEdit;
+    if (edit?.pointer !== event.pointerId) return;
+    protectionEdit = null;
+    if (edit.moved) {
+      const candidate = protectionPrice(event, edit);
+      if (candidate && !candidate.valid) toast('Price left unchanged', candidate.rule, 'warn');
+      void applyChartProtection(edit, candidate);
+    }
+    draw();
+  };
+  handle.onpointercancel = handle.onlostpointercapture = (event) => {
+    if (protectionEdit?.pointer !== event.pointerId) return;
+    protectionEdit = null; draw();
+  };
+}
+
+function chartProtection(positions, d) {
+  const select = $('riskPosition');
+  const selectedId = +select.value;
+  const active = S.replay.state === 'off' ? positions.find((p) => p.id === selectedId) || positions[0] : null;
+  if (protectionEdit && protectionEdit.id !== active?.id) protectionEdit = null;
+  $('chartRisk').hidden = !active;
+  if (active) {
+    const options = positions.map((p) => `<option value="${p.id}">${p.side} ${fq(p.qty)} · #${p.id}</option>`).join('');
+    if (protectionOptions !== options) { protectionOptions = options; select.innerHTML = options; }
+    select.value = active.id;
+  }
+  const hint = $('riskHint');
+  const preview = protectionEdit?.candidate;
+  const message = preview && !preview.valid ? preview.rule
+    : protectionEdit?.mode === 'place' ? 'Click a price on the chart · Esc to cancel' : '';
+  if (hint.textContent !== message) hint.textContent = message;
+  hint.hidden = !message;
+  for (const [field, pick, handleId] of PROTECTION_FIELDS) {
+    const editing = protectionEdit?.field === field;
+    const dragging = editing && protectionEdit.mode === 'drag';
+    const price = editing && preview ? preview.price : active?.[field];
+    const y = yOf(price);
+    const btn = $(pick), handle = $(handleId);
+    btn.textContent = `${active?.[field] ? 'Move' : 'Set'} ${field.toUpperCase()}`;
+    btn.disabled = protectionSaves.has(active?.id);
+    btn.setAttribute('aria-pressed', String(editing));
+    handle.hidden = !(active && price > 0 && (dragging || y >= yScale.top + 9 && y <= yScale.top + yScale.h - 9));
+    handle.disabled = btn.disabled;
+    if (!handle.hidden) {
+      handle.style.top = Math.max(yScale.top + 9, Math.min(yScale.top + yScale.h - 9, y)) + 'px';
+      handle.textContent = `${field.toUpperCase()} ${fp(price, d)}`;
+      handle.title = `Drag ${field.toUpperCase()} for paper position #${active.id}`;
+    }
+  }
+  return active;
+}
+
 function paintTradeLines(d) {
   const a = S.account; if (!a) return;
-  const tag = (y, text, color) => {
+  const positions = a.positions.filter((x) => x.symbolId === S.symbol);
+  const active = chartProtection(positions, d);
+  const tag = (y, text, color, chip = false, inset = 60) => {
     if (y < yScale.top || y > yScale.top + yScale.h) return;
     line(0, Math.round(y) + 0.5, plotW(), Math.round(y) + 0.5, color, 1, [6, 4]);
-    ctx.font = '600 11px system-ui'; const w = ctx.measureText(text).width + 10, x = plotW() - w - 60;
+    if (chip) return;
+    ctx.font = '600 11px system-ui'; const w = ctx.measureText(text).width + 10, x = Math.max(4, plotW() - w - inset);
     ctx.fillStyle = color; ctx.fillRect(x, y - 9, w, 18); ctx.fillStyle = '#04140d'; ctx.textBaseline = 'middle'; ctx.fillText(text, x + 5, y);
   };
-  for (const p of a.positions.filter((x) => x.symbolId === S.symbol)) {
-    tag(yOf(p.entry), `${p.side} ${fq(p.qty)}  ${p.pnl >= 0 ? '+' : ''}${fm(p.pnl)}`, p.pnl >= 0 ? '#16c784' : '#ea3943');
-    if (p.sl > 0) tag(yOf(p.sl), `SL ${fp(p.sl, d)}`, '#f87171');
-    if (p.tp > 0) tag(yOf(p.tp), `TP ${fp(p.tp, d)}`, '#4ade80');
+  for (const p of positions) {
+    tag(yOf(p.entry), `${p.side} ${fq(p.qty)}  ${p.pnl >= 0 ? '+' : ''}${fm(p.pnl)}`,
+      p.pnl >= 0 ? '#16c784' : '#ea3943', false, active === p && (p.sl || p.tp) ? 200 : 60);
+    for (const [field, , handleId] of PROTECTION_FIELDS) {
+      const preview = protectionEdit?.id === p.id && protectionEdit.field === field ? protectionEdit.candidate : null;
+      const price = preview?.price ?? p[field];
+      const color = preview && !preview.valid ? '#fbbf24' : field === 'sl' ? '#f87171' : '#4ade80';
+      if (price > 0) tag(yOf(price), `${field.toUpperCase()} ${fp(price, d)}`, color, active === p && !$(handleId).hidden);
+    }
   }
   for (const o of a.orders.filter((x) => x.symbolId === S.symbol)) {
     const px = o.kind === 'STOP' || (o.kind === 'STOP_LIMIT' && !o.triggered) ? o.stop : o.limit;
@@ -1234,6 +1398,15 @@ function beginPan(e, canMovePrice) {
 }
 cv.addEventListener('pointerdown', (e) => {
   if (e.button !== 0) return;
+  if (protectionEdit?.mode === 'place') {
+    const candidate = protectionPrice(e, protectionEdit);
+    if (candidate) {
+      const edit = protectionEdit;
+      edit.candidate = candidate;
+      if (candidate.valid) { protectionEdit = null; void applyChartProtection(edit, candidate); }
+      draw(); return;
+    }
+  }
   cv.setPointerCapture(e.pointerId); pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
   if (pointers.size === 2) { const [a, b] = [...pointers.values()]; pinch = { d: Math.hypot(a.x - b.x, a.y - b.y), barW: S.view.barW }; drag = null; return; }
   const P = chartPoint(e); S.hover = { x: P.x, y: P.y };
@@ -1266,6 +1439,9 @@ cv.addEventListener('pointermove', (e) => {
   if (pointers.has(e.pointerId)) pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
   if (pinch && pointers.size === 2) { const [a, b] = [...pointers.values()]; S.view.barW = Math.max(2, Math.min(180, pinch.barW * Math.hypot(a.x - b.x, a.y - b.y) / pinch.d)); draw(); return; }
   const P = chartPoint(e); S.hover = { x: P.x, y: P.y };
+  if (protectionEdit?.mode === 'place') {
+    protectionEdit.candidate = protectionPrice(e, protectionEdit);
+  }
   if (drag?.kind === 'price-scale') {
     const factor = Math.exp(Math.max(-5, Math.min(5, (e.clientY - drag.y0) / 160)));
     priceZoom(drag.anchor, drag.fraction, drag.span * factor);
@@ -1338,6 +1514,7 @@ cv.addEventListener('dblclick', (e) => {
   resetPriceScale();
 });
 document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && protectionEdit) { protectionEdit = null; draw(); return; }
   if (e.target.matches('input,textarea')) return;
   if (e.key === 'Escape') { setTool('cursor'); S.selected = null; S.measure = null; S.pickReplay = false; $('hint').classList.remove('open'); renderFloat(); draw(); }
   if ((e.key === 'Delete' || e.key === 'Backspace') && S.selected) deleteSelected();
@@ -1608,9 +1785,8 @@ document.querySelector('footer').addEventListener('click', async (e) => {
     if (b.dataset.close) { const r = await S.be.closePosition(+b.dataset.close); toast('Position closed', `P&L ${fm(r.realizedPnl)} · fee ${fm(r.fee)}`); }
     else if (b.dataset.half) { const r = await S.be.closePosition(+b.dataset.half, +b.dataset.q / 2); toast('Closed half', `P&L ${fm(r.realizedPnl)}`); }
     else if (b.dataset.mod) {
-      const id = b.dataset.mod, pos = (S.account.positions || []).find((x) => x.id === +id);
-      const tick = pos ? (S.instruments.find((i) => i.id === pos.symbolId) || {}).tick : 0;
-      await S.be.modifyPosition(+id, snap(+$('sl' + id).value || 0, tick), snap(+$('tp' + id).value || 0, tick)); toast('Stop loss and take profit saved'); b.blur();
+      const id = b.dataset.mod, sl = +$('sl' + id).value || 0, tp = +$('tp' + id).value || 0;
+      b.blur(); await savePositionProtection(+id, { sl, tp }); return;
     }
     else if (b.dataset.cancel) { await S.be.cancelOrder(+b.dataset.cancel); toast('Order cancelled'); }
     else if (b.dataset.delal) { await S.be.deleteAlert(+b.dataset.delal); for (const list of Object.values(S.drawings)) for (const d of list) if (d.alertId === +b.dataset.delal) d.alertId = null; saveDrawings(); loadAlerts(); draw(); return; }

@@ -70,6 +70,7 @@ The browser connects to public Binance endpoints for BTC, ETH, SOL and XRP again
 - **Indicators.** Toggle volume delta, CVD, and visible-range, UTC-session or fixed-date volume profiles with POC, VAH and VAL. CVD supports available history, a UTC date anchor, and daily UTC on daily or shorter bars.
 - **Tape and depth.** Filter aggregate trades by quantity or notional, highlight large executions, or switch Spot Tape to individual executions. The Depth panel shows synchronized resting liquidity. The opt-in heatmap begins as synchronized depth is collected in the current tab.
 - **Futures.** USD-M uses the same chart and indicator controls with separate execution history. Its Futures tab shows mark price, funding, current open interest, recent 5-minute open interest history and Binance's sampled liquidation feed.
+- **Paper positions.** Use **Set SL** or **Set TP** on the chart, then click a price. Drag a saved SL/TP badge to move it. The controls apply to the selected open paper position, and **Esc** cancels price selection.
 - **History.** Footprint loads up to four visible closed candles automatically, including after panning. Turn this off in **Order flow → Load footprint history automatically**. **Load earlier executions** also expands the recent trade buffer manually. Closed klines supply candle-level delta. Footprint, profile and imbalances use actual executions. The source badge and chart annotations expose stale, partial and missing data.
 
 ### Run on Windows

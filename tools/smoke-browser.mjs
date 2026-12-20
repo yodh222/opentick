@@ -35,8 +35,8 @@ try {
       }
       return fillText.call(this, text, x, y, ...rest);
     };
-    const pairs = ['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'XRPUSDT'];
-    const prices = ['100.01', '110.01', '120.01', '130.01'];
+    const pairs = ['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'XRPUSDT', 'XAUUSDT'];
+    const prices = ['100.01', '110.01', '120.01', '130.01', '100.02'];
     let sequence = 20;
     window.WebSocket = class {
       constructor(url) {
@@ -216,6 +216,60 @@ try {
   await page.mouse.move(dragX, dragY - 38, { steps: 4 });
   await page.mouse.up();
   await page.waitForFunction(() => document.querySelector('#priceAuto').getAttribute('aria-pressed') === 'false');
+  await page.locator('#priceAuto').click();
+  await page.waitForFunction(() => document.querySelector('#priceAuto').getAttribute('aria-pressed') === 'true');
+  await page.locator('#tkSubmit').click();
+  await page.locator('#chartRisk').waitFor({ state: 'visible' });
+  const id = await page.locator('#riskPosition').inputValue();
+  const sl = page.locator('#sl' + id), tp = page.locator('#tp' + id);
+  const clickPrice = async (price) => {
+    const priceY = await page.evaluate((value) => {
+      const [[a, y0], [b, y1]] = window.priceGrid;
+      const first = +a.replaceAll(',', ''), second = +b.replaceAll(',', '');
+      return document.querySelector('#chart').getBoundingClientRect().top + y0 + (value - first) * (y1 - y0) / (second - first);
+    }, price);
+    await page.mouse.click(resizedChart.x + 230, priceY);
+  };
+  const waitForPrice = async (selector, price) => page.waitForFunction(
+    ({ selector, price }) => Math.abs(+document.querySelector(selector)?.value - price) <= 0.02, { selector, price });
+  await page.locator('#pickSl').click();
+  await clickPrice(100.5);
+  await page.waitForFunction(() => document.querySelector('#riskHint').textContent.includes('below the mark'));
+  assert.equal(await sl.inputValue(), '');
+  assert.equal(await page.locator('#pickSl').getAttribute('aria-pressed'), 'true');
+  await clickPrice(99.5);
+  await waitForPrice('#sl' + id, 99.5);
+  await page.locator('#pickTp').click();
+  await clickPrice(100.5);
+  await waitForPrice('#tp' + id, 100.5);
+  const previousSl = +(await sl.inputValue()), previousTp = await tp.inputValue();
+  const handle = await page.locator('#dragSl').boundingBox();
+  assert.ok(handle);
+  const stopX = handle.x + handle.width / 2, stopY = handle.y + handle.height / 2;
+  await page.mouse.move(stopX, stopY);
+  await page.mouse.down();
+  await page.mouse.move(stopX, stopY + 28, { steps: 5 });
+  await page.mouse.up();
+  await page.waitForFunction(({ id, earlier }) => +document.querySelector('#sl' + id).value < earlier - 0.02,
+    { id, earlier: previousSl });
+  assert.equal(await tp.inputValue(), previousTp);
+  await page.locator('#pickTp').click();
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(() => document.querySelector('#pickTp').getAttribute('aria-pressed') === 'false');
+  assert.equal(await tp.inputValue(), previousTp);
+  await page.locator('#tkSell').click();
+  await page.locator('#tkSubmit').click();
+  const short = page.locator('#riskPosition option').filter({ hasText: 'SHORT' });
+  await short.waitFor({ state: 'attached' });
+  const shortId = await short.getAttribute('value');
+  await page.locator('#riskPosition').selectOption(shortId);
+  await page.locator('#pickSl').click();
+  await clickPrice(100.5);
+  await waitForPrice('#sl' + shortId, 100.5);
+  await page.locator('#pickTp').click();
+  await clickPrice(99.5);
+  await waitForPrice('#tp' + shortId, 99.5);
+  assert.equal(await tp.inputValue(), previousTp, 'editing the short preserves the long position');
   await page.locator('#sideTabs [data-p="domPane"]').click();
   await page.waitForFunction(() => document.querySelector('#dom').textContent.includes('Spread'));
   await page.locator('#tapeTab').click();
@@ -236,6 +290,9 @@ try {
   await page.waitForFunction(() => document.querySelector('#replayBar').classList.contains('open'));
   await page.locator('#marketMode').selectOption('binance-futures');
   await page.waitForFunction(() => document.querySelector('#mode').textContent === 'LIVE · BINANCE USD-M');
+  await page.locator('#symBtn').click();
+  await page.locator('#symMenu [data-id="5"]').getByText('Gold perpetual').click();
+  await page.waitForFunction(() => document.querySelector('#symName').textContent === 'XAUUSDT');
   await page.locator('#futuresTab').click();
   await page.waitForFunction(() => document.querySelector('#futuresMetrics').textContent.includes('110'));
   assert.equal(await page.locator('#tapeRawLabel').isVisible(), false);
@@ -259,5 +316,5 @@ try {
   assert.equal(await page.locator('#flowControls').isVisible(), false);
   assert.equal(await page.locator('#tapeTab').isVisible(), false);
   assert.deepEqual(errors, []);
-  console.log('Browser smoke passed: chart modes, two-axis pan after resizing, paginated footprint history, depth, tape, replay and persisted settings');
+  console.log('Browser smoke passed: chart SL/TP, XAUUSDT, pan, paginated footprint history, depth, tape, replay and persisted settings');
 } finally { await browser.close(); }
