@@ -15,7 +15,11 @@ try {
     const fillRect = CanvasRenderingContext2D.prototype.fillRect;
     CanvasRenderingContext2D.prototype.fillRect = function (...args) {
       if (this.canvas.id === 'chart') {
-        if (args[0] === 0 && args[1] === 0 && this.fillStyle === '#0c0e13') window.priceTicks = [];
+        if (args[0] === 0 && args[1] === 0 && this.fillStyle === '#0c0e13') {
+          window.priceTicks = [];
+          window.priceGrid = [];
+          window.timeGrid = [];
+        }
         if (['#477b70', '#92585f'].includes(this.fillStyle)) window.drewFallbackCandle = true;
       }
       return fillRect.apply(this, args);
@@ -24,6 +28,10 @@ try {
     CanvasRenderingContext2D.prototype.fillText = function (text, x, y, ...rest) {
       if (this.canvas.id === 'chart' && this.fillStyle === '#7d8698' && Math.abs(x - (this.canvas.clientWidth - 68)) < 1) {
         window.priceTicks?.push(text);
+        window.priceGrid?.push([text, y]);
+      }
+      if (this.canvas.id === 'chart' && this.fillStyle === '#7d8698' && Math.abs(y - (this.canvas.clientHeight - 12)) < 1) {
+        window.timeGrid?.push([text, x]);
       }
       return fillText.call(this, text, x, y, ...rest);
     };
@@ -161,8 +169,43 @@ try {
   assert.ok((await marketPanel.boundingBox()).width >= initialWidth + 95);
   const accountPanel = page.locator('#accountPanel');
   const initialHeight = (await accountPanel.boundingBox()).height;
-  await page.locator('#accountSplit').press('ArrowUp');
-  assert.ok((await accountPanel.boundingBox()).height >= initialHeight + 11);
+  const accountSplit = await page.locator('#accountSplit').boundingBox();
+  const splitBottomX = accountSplit.x + accountSplit.width / 2;
+  const splitBottomY = accountSplit.y + accountSplit.height / 2;
+  await page.mouse.move(splitBottomX, splitBottomY);
+  await page.mouse.down();
+  await page.mouse.move(splitBottomX, splitBottomY - 55, { steps: 4 });
+  await page.mouse.up();
+  assert.ok((await accountPanel.boundingBox()).height >= initialHeight + 50);
+  const resizedChart = await page.locator('#chart').boundingBox();
+  assert.ok(resizedChart.height < axes.height, 'the chart is shorter after the panel is resized');
+  await page.mouse.move(resizedChart.x + resizedChart.width - 24, resizedChart.y + 130);
+  await page.mouse.wheel(0, -150);
+  await page.waitForFunction(() => document.querySelector('#priceAuto').getAttribute('aria-pressed') === 'false');
+  const { priceGrid, timeGrid } = await page.evaluate(() => ({ priceGrid: window.priceGrid, timeGrid: window.timeGrid }));
+  const dragX = resizedChart.x + 280, dragY = resizedChart.y + 150;
+  await page.mouse.move(dragX, dragY);
+  await page.mouse.down();
+  await page.mouse.move(dragX + 115, dragY + 38, { steps: 6 });
+  await page.mouse.up();
+  await page.waitForFunction(({ prices, times }) => {
+    const moved = (before, after, delta) => before.some(([label, oldPosition]) =>
+      after.some(([text, position]) => text === label && Math.abs(position - oldPosition - delta) <= 2));
+    return moved(prices, window.priceGrid, 38) && moved(times, window.timeGrid, 115);
+  }, { prices: priceGrid, times: timeGrid });
+  assert.equal(await page.locator('#priceAuto').getAttribute('aria-pressed'), 'false', 'panning keeps the manual zoom');
+  await page.locator('#priceAuto').click();
+  await page.waitForFunction(() => document.querySelector('#priceAuto').getAttribute('aria-pressed') === 'true');
+  await page.mouse.move(dragX, dragY);
+  await page.mouse.down();
+  await page.mouse.move(dragX + 80, dragY, { steps: 3 });
+  await page.mouse.up();
+  assert.equal(await page.locator('#priceAuto').getAttribute('aria-pressed'), 'true', 'horizontal-only dragging keeps autoscale');
+  await page.mouse.move(dragX, dragY);
+  await page.mouse.down();
+  await page.mouse.move(dragX, dragY - 38, { steps: 4 });
+  await page.mouse.up();
+  await page.waitForFunction(() => document.querySelector('#priceAuto').getAttribute('aria-pressed') === 'false');
   await page.locator('#sideTabs [data-p="domPane"]').click();
   await page.waitForFunction(() => document.querySelector('#dom').textContent.includes('Spread'));
   await page.locator('#tapeTab').click();
@@ -198,5 +241,5 @@ try {
   assert.equal(await page.locator('#flowControls').isVisible(), false);
   assert.equal(await page.locator('#tapeTab').isVisible(), false);
   assert.deepEqual(errors, []);
-  console.log('Browser smoke passed: chart modes, paginated footprint history on pan, depth, tape, replay and persisted settings');
+  console.log('Browser smoke passed: chart modes, two-axis pan after resizing, paginated footprint history, depth, tape, replay and persisted settings');
 } finally { await browser.close(); }
