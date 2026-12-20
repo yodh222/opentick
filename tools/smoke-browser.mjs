@@ -12,6 +12,11 @@ try {
   page.on('pageerror', (error) => errors.push(error.message));
 
   await page.addInitScript(() => {
+    const fillRect = CanvasRenderingContext2D.prototype.fillRect;
+    CanvasRenderingContext2D.prototype.fillRect = function (...args) {
+      if (this.canvas.id === 'chart' && ['#477b70', '#92585f'].includes(this.fillStyle)) window.drewFallbackCandle = true;
+      return fillRect.apply(this, args);
+    };
     const pairs = ['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'XRPUSDT'];
     const prices = ['100.01', '110.01', '120.01', '130.01'];
     let sequence = 20;
@@ -78,6 +83,8 @@ try {
   await page.locator('#flowBtn').click();
   const chartMode = page.locator('[data-flow="mode"]');
   for (const mode of ['bidask', 'delta', 'volume']) await chartMode.selectOption(mode);
+  assert.equal(await page.locator('[data-flow="body"]').isChecked(), false);
+  await page.waitForFunction(() => window.drewFallbackCandle);
   await page.locator('[data-flow="cvd"]').check();
   await page.locator('[data-flow="heat"]').check();
   await page.locator('#flowBtn').click();

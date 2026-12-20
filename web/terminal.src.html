@@ -703,15 +703,19 @@ function paint() {
       ctx.fillStyle = b[i].c >= b[i].o ? '#16c78433' : '#ea394333'; ctx.fillRect(x - bw / 2, main.y + main.h - h, bw, h); }
   }
   // candles
+  let candleFallback = false;
   for (let i = lo; i <= hi; i++) {
-    const c = b[i], x = Math.round(xOf(i)), up = c.c >= c.o, col = up ? '#16c784' : '#ea3943';
+    const c = b[i], x = Math.round(xOf(i)), up = c.c >= c.o;
     const footprint = showFootprint && flow?.chart.get(c.t * 1000);
     if (footprint) {
       const marks = S.flow.imbalance || S.flow.stacks ? OTProfile.imbalance(footprint.levels, S.flow) : null;
       OTFlowRender.footprint(ctx, footprint, x, S.view.barW, yOf, flow.chart.bucket.width, { ...S.flow, plotHeight: main.h }, marks);
     }
-    if (showFootprint && !S.flow.body) continue;
-    const bodyWidth = showFootprint ? Math.min(4, bw) : bw;
+    if (footprint && !S.flow.body) continue;
+    const fallback = showFootprint && !footprint;
+    candleFallback ||= fallback;
+    const col = fallback ? (up ? '#477b70' : '#92585f') : (up ? '#16c784' : '#ea3943');
+    const bodyWidth = footprint ? Math.min(4, bw) : fallback ? Math.min(18, bw) : bw;
     ctx.fillStyle = col; ctx.fillRect(x, yOf(c.h), 1, Math.max(1, yOf(c.l) - yOf(c.h)));
     const top = yOf(Math.max(c.o, c.c)), bot = yOf(Math.min(c.o, c.c));
     ctx.fillRect(Math.round(x - bodyWidth / 2), top, Math.max(1, Math.round(bodyWidth)), Math.max(1, bot - top));
@@ -795,7 +799,7 @@ function paint() {
     const message = historyLoading ? 'Loading earlier executions…' : !info?.start ? 'Waiting for executed trades' : info.gaps.length
       ? `Execution gaps: ${info.gaps.length}` : `Executions since ${new Date(info.start).toISOString().slice(0, 19)}Z · open candle partial`;
     ctx.fillStyle = '#c4a675'; ctx.font = '11px ' + mono;
-    ctx.fillText(message, 10, main.h - 10, plotW() - 20);
+    ctx.fillText(message + (candleFallback ? ' · Candles where footprint is unavailable' : ''), 10, main.h - 10, plotW() - 20);
   }
   if (flowOn() && S.flow.heat) {
     ctx.fillStyle = '#9caad0'; ctx.font = '11px ' + mono;
