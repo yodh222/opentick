@@ -1,0 +1,118 @@
+import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+
+// Optional test-only dependency. The terminal itself has no browser packages.
+const require = createRequire(import.meta.url);
+const { chromium } = require(process.env.OPENTICK_PLAYWRIGHT || 'playwright');
+const url = process.argv[2] || 'http://127.0.0.1:8080';
+const browser = await chromium.launch();
+try {
+  const page = await browser.newPage({ viewport: { width: 1510, height: 930 } });
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(error.message));
+
+  await page.addInitScript(() => {
+    const pairs = ['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'XRPUSDT'];
+    const prices = ['100.01', '110.01', '120.01', '130.01'];
+    let sequence = 20;
+    window.WebSocket = class {
+      constructor(url) {
+        this.readyState = 1;
+        this.url = url;
+        this.subscriptions = new Set();
+        setTimeout(() => this.onopen?.(), 0);
+        this.timer = setInterval(() => {
+          const now = Date.now(), id = ++sequence;
+          if (url.includes('aggTrade')) pairs.forEach((s, i) => {
+            this.emit({ e: 'aggTrade', s, a: id, T: now, p: prices[i], q: '0.2', m: id % 2 === 0 });
+          });
+          for (const topic of this.subscriptions) {
+            const [pair, stream] = topic.split('@'), s = pair.toUpperCase();
+            if (stream === 'depth') {
+              const U = (this.depthId || 10) + 1;
+              this.depthId = U;
+              this.emit({ e: 'depthUpdate', s, U, u: U, pu: U - 1, E: now, b: [], a: [] });
+            }
+            if (stream === 'trade') this.emit({ e: 'trade', s, t: id, T: now, p: '100.01', q: '0.1', m: false });
+          }
+        }, 100);
+      }
+      emit(data) { this.onmessage?.({ data: JSON.stringify({ data }) }); }
+      send(text) {
+        const { method, params } = JSON.parse(text);
+        for (const param of params) {
+          if (method === 'SUBSCRIBE') this.subscriptions.add(param);
+          else this.subscriptions.delete(param);
+        }
+      }
+      close() { clearInterval(this.timer); }
+    };
+  });
+  await page.route(/^https:\/\/(?:data-api\.binance\.vision|fapi\.binance\.com)\//, async (route) => {
+    const request = new URL(route.request().url());
+    const path = request.pathname, now = Date.now();
+    let json = [];
+    if (path.endsWith('/klines')) {
+      const minutes = { '1m': 1, '5m': 5, '15m': 15 }[request.searchParams.get('interval')] || 60;
+      const step = minutes * 60000, end = Math.floor(now / step) * step;
+      json = Array.from({ length: 60 }, (_, i) => {
+        const t = end - (59 - i) * step;
+        return [t, '100.00', '101.00', '99.00', '100.10', '12', t + step - 1, '1200', 40, '8', '800'];
+      });
+    } else if (path.endsWith('/aggTrades')) {
+      json = Array.from({ length: 20 }, (_, i) => ({ a: i + 1, T: now - (20 - i) * 100, p: '100.01', q: '0.2', m: i % 2 === 0 }));
+    } else if (path.endsWith('/depth')) {
+      json = { lastUpdateId: 10, bids: [['100', '5']], asks: [['101', '6']] };
+    } else if (path.endsWith('/openInterest')) {
+      json = { openInterest: '110', time: now };
+    } else if (path.endsWith('/premiumIndex')) {
+      json = { markPrice: '100.1', lastFundingRate: '0.001', nextFundingTime: now + 3600000 };
+    }
+    await route.fulfill({ headers: { 'access-control-allow-origin': '*' }, json });
+  });
+
+  await page.goto(new URL('?data=binance-spot', url).href);
+  await page.waitForFunction(() => document.querySelector('#mode').textContent === 'LIVE · BINANCE SPOT');
+  await page.locator('#makerX').click();
+  await page.locator('[data-tf="1m"]').click();
+  await page.locator('#flowBtn').click();
+  const chartMode = page.locator('[data-flow="mode"]');
+  for (const mode of ['bidask', 'delta', 'volume']) await chartMode.selectOption(mode);
+  await page.locator('[data-flow="cvd"]').check();
+  await page.locator('[data-flow="heat"]').check();
+  await page.locator('#flowBtn').click();
+  await page.locator('#sideTabs [data-p="domPane"]').click();
+  await page.waitForFunction(() => document.querySelector('#dom').textContent.includes('Spread'));
+  await page.locator('#tapeTab').click();
+  await page.locator('#tapeRows .tape-grid').first().waitFor();
+  await page.locator('#tapeRaw').check();
+  await page.locator('#tapeRows .tape-grid').first().waitFor();
+  await page.locator('#tapePause').click();
+  const frozen = await page.locator('#tapeRows').textContent();
+  await page.waitForTimeout(600);
+  assert.equal(await page.locator('#tapeRows').textContent(), frozen);
+  await page.locator('#symBtn').click();
+  await page.locator('#symMenu [data-id="2"]').click();
+  await page.waitForFunction(() => document.querySelector('#symName').textContent === 'ETHUSDT');
+  await page.locator('[data-tf="5m"]').click();
+  await page.locator('#replayBtn').click();
+  const chart = await page.locator('#chart').boundingBox();
+  await page.mouse.click(chart.x + chart.width / 2, chart.y + 100);
+  await page.waitForFunction(() => document.querySelector('#replayBar').classList.contains('open'));
+  await page.locator('#marketMode').selectOption('binance-futures');
+  await page.waitForFunction(() => document.querySelector('#mode').textContent === 'LIVE · BINANCE USD-M');
+  await page.locator('#futuresTab').click();
+  await page.waitForFunction(() => document.querySelector('#futuresMetrics').textContent.includes('110'));
+  assert.equal(await page.locator('#tapeRawLabel').isVisible(), false);
+  await page.locator('#marketMode').selectOption('binance-spot');
+  await page.waitForFunction(() => document.querySelector('#mode').textContent === 'LIVE · BINANCE SPOT');
+  await page.locator('#flowBtn').click();
+  assert.equal(await chartMode.inputValue(), 'volume');
+  assert.equal(await page.locator('[data-flow="heat"]').isChecked(), true);
+  await page.locator('#marketMode').selectOption('simulated');
+  await page.waitForFunction(() => document.querySelector('#mode').textContent === 'DEMO · SIMULATED DATA');
+  assert.equal(await page.locator('#flowControls').isVisible(), false);
+  assert.equal(await page.locator('#tapeTab').isVisible(), false);
+  assert.deepEqual(errors, []);
+  console.log('Browser smoke passed: chart modes, depth, tape, symbol/timeframe, replay, source isolation and persisted settings');
+} finally { await browser.close(); }
